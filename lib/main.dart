@@ -1,14 +1,16 @@
 /// Entry point for the CallRem application.
 ///
 /// Initialises Hive storage, registers type adapters, opens the reminder
-/// box via [ReminderRepository], then launches [AppShell].
+/// box via [ReminderRepository], then launches [CallRemApp].
 library;
 
 import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 
 import 'models/hive_adapters.dart';
+import 'screens/alarm_screen.dart';
 import 'screens/app_shell.dart';
+import 'services/alarm_service.dart';
 import 'services/native_alarm_service.dart';
 import 'services/notification_service.dart';
 import 'services/overlay_service.dart';
@@ -36,29 +38,35 @@ Future<void> main() async {
     Hive.registerAdapter(ReminderCategoryAdapter());
   }
 
-// Open the box and load saved data before first frame.
-await ReminderRepository.instance.init();
+  // Open the box and load saved data before first frame.
+  await ReminderRepository.instance.init();
 
-// Initialise notification plugin and timezone database.
-await NotificationService.instance.init();
+  // Initialise notification plugin and timezone database.
+  await NotificationService.instance.init();
 
-// Initialise native overlay channel handler.
-OverlayService.instance.init();
+  // Initialise native overlay channel handler.
+  OverlayService.instance.init();
 
-// Touch NativeAlarmService instance to register MethodChannel listener.
-NativeAlarmService.instance;
+  // Touch NativeAlarmService instance to register MethodChannel listener.
+  NativeAlarmService.instance;
 
-final granted =
-    await NotificationService.instance.requestPermissions();
+  await NotificationService.instance.requestPermissions();
 
-debugPrint("Notification permission: $granted");
+  // Detect if app was launched directly by an alarm before rendering initial frame.
+  final launchPayload = await NativeAlarmService.instance.getInitialAlarmPayload();
+  if (launchPayload != null && launchPayload.isNotEmpty) {
+    final initialReminder = ReminderRepository.instance.getReminder(launchPayload);
+    if (initialReminder != null) {
+      debugPrint("main(): App launched directly by alarm. Setting active alarm session BEFORE first frame for '${initialReminder.title}'");
+      AlarmService.instance.startAlarm(initialReminder);
+    }
+  }
 
-// Request notification permission.
-
-runApp(const CallRemApp());
+  runApp(const CallRemApp());
 }
 
-/// Root widget that configures theming and launches the app shell.
+/// Root widget that configures theming and dynamically switches between
+/// [AlarmScreen] and [AppShell] based on [AlarmService.currentSession].
 class CallRemApp extends StatelessWidget {
   /// Creates a [CallRemApp].
   const CallRemApp({super.key});
@@ -95,7 +103,15 @@ class CallRemApp extends StatelessWidget {
           shape: CircleBorder(),
         ),
       ),
-      home: const AppShell(),
+      home: ValueListenableBuilder<AlarmSession?>(
+        valueListenable: AlarmService.instance.currentSession,
+        builder: (context, session, child) {
+          if (session != null) {
+            return AlarmScreen(reminder: session.reminder);
+          }
+          return const AppShell();
+        },
+      ),
     );
   }
 }

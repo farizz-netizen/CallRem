@@ -20,6 +20,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import java.io.File
 
 class AlarmForegroundService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
@@ -46,6 +47,12 @@ class AlarmForegroundService : Service() {
         } else {
             @Suppress("DEPRECATION")
             getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+        }
+
+        if (vibrator?.hasVibrator() == false) {
+            Log.w("CallRem_ForegroundService", "!!! Device reported no hardware vibrator support!")
+        } else {
+            Log.i("CallRem_ForegroundService", "<-- Hardware Vibrator initialized successfully.")
         }
     }
 
@@ -93,16 +100,27 @@ class AlarmForegroundService : Service() {
 
     private fun startNativeVibration() {
         try {
-            val timings = longArrayOf(500, 1000, 500, 1000)
-            val amplitudes = intArrayOf(0, 255, 0, 255)
+            Log.i("CallRem_ForegroundService", "--> Starting Android Vibrator/VibratorManager continuous repeating vibration with USAGE_ALARM...")
+            val timings = longArrayOf(0, 500, 500, 1000)
+
+            val audioAttributes = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator?.vibrate(VibrationEffect.createWaveform(timings, amplitudes, 0))
+                val effect = if (vibrator?.hasAmplitudeControl() == true) {
+                    val amplitudes = intArrayOf(0, 255, 0, 255)
+                    VibrationEffect.createWaveform(timings, amplitudes, 0)
+                } else {
+                    VibrationEffect.createWaveform(timings, 0)
+                }
+                vibrator?.vibrate(effect, audioAttributes)
             } else {
                 @Suppress("DEPRECATION")
                 vibrator?.vibrate(timings, 0)
             }
-            Log.i("CallRem_ForegroundService", "--> Native continuous vibration started")
+            Log.i("CallRem_ForegroundService", "<-- Native continuous repeating vibration started SUCCESS!")
         } catch (e: Exception) {
             Log.e("CallRem_ForegroundService", "!!! Error starting native vibration", e)
         }
@@ -125,40 +143,80 @@ class AlarmForegroundService : Service() {
                 var success = false
                 val trimmed = ringtoneName.trim()
 
-                // Case 1: Custom URI (content:// or file://)
-                if (trimmed.startsWith("content://") || trimmed.startsWith("file://")) {
+                // Case 1: Custom URI (content:// or file://) or absolute file path (/storage/...)
+                if (trimmed.startsWith("content://") || trimmed.startsWith("file://") || trimmed.startsWith("/")) {
                     try {
-                        val uri = Uri.parse(trimmed)
-                        Log.i("CallRem_ForegroundService", "--> Retrieved ringtone as custom URI: $uri")
-                        mediaPlayer?.setDataSource(applicationContext, uri)
-                        Log.i("CallRem_ForegroundService", "<-- Actual URI passed to MediaPlayer: $uri")
-                        success = true
+                        if (trimmed.startsWith("/")) {
+                            val file = File(trimmed)
+                            if (file.exists()) {
+                                Log.i("CallRem_ForegroundService", "--> Retrieved ringtone as local File path: ${file.absolutePath}")
+                                mediaPlayer?.setDataSource(file.absolutePath)
+                                Log.i("CallRem_ForegroundService", "<-- Actual File path passed to MediaPlayer: ${file.absolutePath}")
+                                success = true
+                            } else {
+                                Log.w("CallRem_ForegroundService", "!!! Local ringtone file does not exist: $trimmed")
+                            }
+                        } else {
+                            val uri = Uri.parse(trimmed)
+                            Log.i("CallRem_ForegroundService", "--> Retrieved ringtone as custom URI: $uri")
+                            mediaPlayer?.setDataSource(applicationContext, uri)
+                            Log.i("CallRem_ForegroundService", "<-- Actual URI passed to MediaPlayer: $uri")
+                            success = true
+                        }
                     } catch (e: Exception) {
-                        Log.w("CallRem_ForegroundService", "!!! Custom ringtone URI '$trimmed' inaccessible: ${e.message}")
+                        Log.w("CallRem_ForegroundService", "!!! Custom ringtone URI/path '$trimmed' inaccessible: ${e.message}")
                     }
                 }
 
-                // Case 2: Preset Asset ringtone (e.g. "Aurora", "Calm Bells", "Chime", "Digital Tone", "Dreamy", "Echo")
+                // Case 2: Match by System Ringtone Title via RingtoneManager
+                if (!success && trimmed.isNotEmpty() && !trimmed.equals("Default", ignoreCase = true)) {
+                    try {
+                        val ringtoneManager = RingtoneManager(applicationContext).apply {
+                            setType(RingtoneManager.TYPE_ALARM or RingtoneManager.TYPE_RINGTONE)
+                        }
+                        val cursor = ringtoneManager.cursor
+                        while (cursor.moveToNext()) {
+                            val title = cursor.getString(RingtoneManager.TITLE_COLUMN_INDEX)
+                            if (title.equals(trimmed, ignoreCase = true)) {
+                                val uri = ringtoneManager.getRingtoneUri(cursor.position)
+                                Log.i("CallRem_ForegroundService", "--> Matched System Ringtone Title '$trimmed' to URI: $uri")
+                                mediaPlayer?.setDataSource(applicationContext, uri)
+                                Log.i("CallRem_ForegroundService", "<-- Actual System Ringtone URI passed to MediaPlayer: $uri")
+                                success = true
+                                break
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.w("CallRem_ForegroundService", "!!! Error searching RingtoneManager for '$trimmed': ${e.message}")
+                    }
+                }
+
+                // Case 3: Check bundled Asset ringtone (e.g. "Aurora", "Calm Bells", "Chime", "Digital Tone", "Dreamy", "Echo")
                 if (!success && trimmed.isNotEmpty() && !trimmed.equals("Default", ignoreCase = true)) {
                     val formatted = trimmed.lowercase().replace(" ", "_")
-                    val assetPath = "flutter_assets/assets/audio/$formatted.mp3"
-                    Log.i("CallRem_ForegroundService", "--> Retrieved ringtone as asset path: '$assetPath'")
-                    try {
-                        val afd = applicationContext.assets.openFd(assetPath)
-                        mediaPlayer?.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-                        afd.close()
-                        Log.i("CallRem_ForegroundService", "<-- Actual Asset Descriptor passed to MediaPlayer: '$assetPath'")
-                        success = true
-                    } catch (e: Exception) {
-                        Log.w("CallRem_ForegroundService", "!!! Preset asset '$assetPath' missing/inaccessible: ${e.message}")
+                    val assetExtensions = arrayOf(".mp3", ".wav", ".ogg", ".m4a")
+                    for (ext in assetExtensions) {
+                        val assetPath = "flutter_assets/assets/audio/$formatted$ext"
+                        try {
+                            val afd = applicationContext.assets.openFd(assetPath)
+                            mediaPlayer?.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                            afd.close()
+                            Log.i("CallRem_ForegroundService", "<-- Actual Asset Descriptor passed to MediaPlayer: '$assetPath'")
+                            success = true
+                            break
+                        } catch (ignored: Exception) {
+                        }
+                    }
+                    if (!success) {
+                        Log.w("CallRem_ForegroundService", "!!! Bundled asset for '$trimmed' missing/inaccessible.")
                     }
                 }
 
-                // Case 3: Fallback to System Default Alarm Ringtone
+                // Case 4: Fallback to System Default Alarm Ringtone ONLY if custom/system title/asset was not found
                 if (!success) {
                     val defaultUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
                         ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-                    Log.i("CallRem_ForegroundService", "--> Using System Default Alarm Ringtone URI: $defaultUri")
+                    Log.i("CallRem_ForegroundService", "--> Using System Default Alarm Ringtone URI as fallback: $defaultUri")
                     mediaPlayer?.setDataSource(applicationContext, defaultUri)
                     Log.i("CallRem_ForegroundService", "<-- Actual URI passed to MediaPlayer: $defaultUri")
                 }
@@ -175,7 +233,7 @@ class AlarmForegroundService : Service() {
     private fun startForegroundServiceNotification(reminderId: String, title: String, description: String) {
         Log.i("CallRem_ForegroundService", "--> Starting Silent Foreground Notification for ID: $reminderId")
         val activityIntent = Intent(this, AlarmActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
             putExtra("from_alarm", true)
             putExtra("reminder_id", reminderId)
         }

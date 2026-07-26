@@ -10,7 +10,6 @@ import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.android.FlutterActivityLaunchConfigs
 import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.plugin.common.MethodChannel
 
 class AlarmActivity : FlutterActivity() {
@@ -19,10 +18,7 @@ class AlarmActivity : FlutterActivity() {
     private var channel: MethodChannel? = null
 
     override fun getCachedEngineId(): String? {
-        val engineId = MainApplication.ALARM_ENGINE_ID
-        val cachedEngine = FlutterEngineCache.getInstance().get(engineId)
-        Log.i("CallRem_AlarmActivity", "[STEP 1 & 3 VERIFICATION] getCachedEngineId() called. Engine ID: '$engineId', CachedEngine is NULL? ${cachedEngine == null}")
-        return engineId
+        return MainApplication.ALARM_ENGINE_ID
     }
 
     override fun getBackgroundMode(): FlutterActivityLaunchConfigs.BackgroundMode {
@@ -30,14 +26,14 @@ class AlarmActivity : FlutterActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        Log.i("CallRem_AlarmActivity", "[STEP 1 VERIFICATION] ===> AlarmActivity.onCreate() CALLED! Intent extras=${intent?.extras}")
+        Log.i("CallRem_AlarmActivity", "===> AlarmActivity.onCreate() CALLED using pre-warmed FlutterEngine!")
         try {
             super.onCreate(savedInstanceState)
             configureWindowFlags()
             extractAlarmPayload(intent)
             Log.i("CallRem_AlarmActivity", "<--- AlarmActivity.onCreate() SUCCESS! alarmReminderId=$alarmReminderId")
         } catch (e: Exception) {
-            Log.e("CallRem_AlarmActivity", "[STEP 6 VERIFICATION] !!! Exception in AlarmActivity.onCreate()", e)
+            Log.e("CallRem_AlarmActivity", "!!! Exception in AlarmActivity.onCreate()", e)
         }
     }
 
@@ -48,13 +44,12 @@ class AlarmActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
-        Log.i("CallRem_AlarmActivity", "[STEP 5 VERIFICATION] ===> AlarmActivity.onResume() CALLED! Activity is now VISIBLE and ACTIVE on screen!")
+        Log.i("CallRem_AlarmActivity", "===> AlarmActivity.onResume() CALLED! Activity is now VISIBLE and ACTIVE on screen!")
         triggerFlutterAlarmScreen()
     }
 
     private fun triggerFlutterAlarmScreen() {
         val payload = alarmReminderId
-        Log.i("CallRem_AlarmActivity", "[STEP 5 VERIFICATION] Attempting triggerFlutterAlarmScreen(). Payload=$payload, ChannelIsNull?=${channel == null}")
         if (payload != null && channel != null) {
             Log.i("CallRem_AlarmActivity", "--> Invoking onAlarmTriggered MethodChannel for reminderId: $payload")
             channel?.invokeMethod("onAlarmTriggered", payload)
@@ -85,7 +80,23 @@ class AlarmActivity : FlutterActivity() {
             applicationContext.startService(serviceIntent)
             Log.i("CallRem_AlarmActivity", "<-- Sent ACTION_STOP to AlarmForegroundService")
         } catch (e: Exception) {
-            Log.e("CallRem_AlarmActivity", "[STEP 6 VERIFICATION] !!! Error stopping AlarmForegroundService in onDestroy()", e)
+            Log.e("CallRem_AlarmActivity", "!!! Error stopping AlarmForegroundService in onDestroy()", e)
+        }
+    }
+
+    private fun dismissAndFinish() {
+        Log.i("CallRem_AlarmActivity", "<=== dismissAndFinish() CALLED! Stopping native service & finishing AlarmActivity...")
+        stopNativeForegroundService()
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                finishAndRemoveTask()
+            } else {
+                finish()
+            }
+            Log.i("CallRem_AlarmActivity", "<-- AlarmActivity finish completed successfully.")
+        } catch (e: Exception) {
+            Log.e("CallRem_AlarmActivity", "!!! Exception finishing AlarmActivity", e)
+            finish()
         }
     }
 
@@ -127,7 +138,7 @@ class AlarmActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        Log.i("CallRem_AlarmActivity", "[STEP 2 & 5 VERIFICATION] --> Configuring FlutterEngine MethodChannel...")
+        Log.i("CallRem_AlarmActivity", "--> Configuring FlutterEngine MethodChannel...")
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SCHEDULER_CHANNEL)
         channel?.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -140,6 +151,11 @@ class AlarmActivity : FlutterActivity() {
                 "stopNativeService" -> {
                     Log.i("CallRem_AlarmActivity", "MethodChannel stopNativeService called")
                     stopNativeForegroundService()
+                    result.success(true)
+                }
+                "dismissAlarmActivity" -> {
+                    Log.i("CallRem_AlarmActivity", "MethodChannel dismissAlarmActivity called")
+                    dismissAndFinish()
                     result.success(true)
                 }
                 else -> result.notImplemented()

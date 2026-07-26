@@ -16,23 +16,49 @@ class NativeAlarmService {
   static const MethodChannel _channel =
       MethodChannel('com.example.callrem/alarm_scheduler');
 
+  String? _pendingReminderId;
+
   Future<dynamic> _handleMethodCall(MethodCall call) async {
-    debugPrint("NativeAlarmService: Received native MethodCall '${call.method}'");
+    debugPrint("NativeAlarmService: Received native MethodCall '${call.method}' with args: ${call.arguments}");
     if (call.method == "onAlarmTriggered") {
       final String? reminderId = call.arguments as String?;
       if (reminderId != null && reminderId.isNotEmpty) {
-        debugPrint("NativeAlarmService: Processing onAlarmTriggered for ID: $reminderId");
-        final reminder = ReminderRepository.instance.getReminder(reminderId);
-        if (reminder != null) {
-          AlarmService.instance.startAlarm(reminder);
-        } else {
-          debugPrint("NativeAlarmService WARNING: Reminder $reminderId not found in repository.");
-        }
+        _processAlarm(reminderId);
       }
     }
   }
 
-  /// Schedules an exact alarm using native Android `AlarmManager.setExactAndAllowWhileIdle`.
+  /// Processes an alarm trigger payload immediately by updating AlarmService session state.
+  void _processAlarm(String reminderId) {
+    debugPrint("NativeAlarmService: Dispatching alarm for ID: $reminderId to AlarmService...");
+    final reminder = ReminderRepository.instance.getReminder(reminderId);
+    if (reminder != null) {
+      AlarmService.instance.startAlarm(reminder);
+      _pendingReminderId = null;
+    } else {
+      debugPrint("NativeAlarmService WARNING: Reminder $reminderId not found in repository. Storing in pending queue...");
+      _pendingReminderId = reminderId;
+    }
+  }
+
+  /// Processes any queued alarm event that arrived before the repository was loaded.
+  Future<void> processPendingAlarm() async {
+    if (_pendingReminderId != null) {
+      final id = _pendingReminderId!;
+      _pendingReminderId = null;
+      debugPrint("NativeAlarmService: Delivering in-memory queued alarm payload: $id");
+      _processAlarm(id);
+      return;
+    }
+
+    final nativePayload = await getInitialAlarmPayload();
+    if (nativePayload != null && nativePayload.isNotEmpty) {
+      debugPrint("NativeAlarmService: Delivering native initial intent payload: $nativePayload");
+      _processAlarm(nativePayload);
+    }
+  }
+
+  /// Schedules an exact alarm using native Android `AlarmManager.setAlarmClock`.
   Future<bool> scheduleAlarm(ReminderData reminder) async {
     final scheduledDate = DateTime(
       reminder.date.year,
@@ -53,7 +79,7 @@ class NativeAlarmService {
         'ringtone': reminder.ringtone,
       });
       debugPrint(
-          "NativeAlarmService: Scheduled exact alarm for '${reminder.title}' at $scheduledDate");
+          "NativeAlarmService: Scheduled exact setAlarmClock for '${reminder.title}' at $scheduledDate");
       return success;
     } catch (e) {
       debugPrint("NativeAlarmService ERROR: scheduleAlarm failed: $e");
@@ -79,6 +105,15 @@ class NativeAlarmService {
       await _channel.invokeMethod('stopNativeService');
     } catch (e) {
       debugPrint("NativeAlarmService ERROR: stopNativeService failed: $e");
+    }
+  }
+
+  /// Signals native Android layer to stop alarm foreground service and dismiss AlarmActivity.
+  Future<void> dismissAlarmActivity() async {
+    try {
+      await _channel.invokeMethod('dismissAlarmActivity');
+    } catch (e) {
+      debugPrint("NativeAlarmService ERROR: dismissAlarmActivity failed: $e");
     }
   }
 

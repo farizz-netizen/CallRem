@@ -60,7 +60,6 @@
             android:exported="true"
             android:taskAffinity="com.example.callrem.alarm"
             android:excludeFromRecents="true"
-            android:noHistory="true"
             android:theme="@style/LaunchTheme"
             android:showWhenLocked="true"
             android:turnScreenOn="true"

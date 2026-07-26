@@ -6,6 +6,7 @@ library;
 
 import 'package:flutter/material.dart';
 
+import '../services/native_alarm_service.dart';
 import '../services/notification_service.dart';
 import '../services/reminder_repository.dart';
 import '../theme/app_design.dart';
@@ -43,6 +44,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         await OverlayPermissionDialog.showIfNeeded(context);
       }
       await NotificationService.instance.checkLaunchNotification();
+      await NativeAlarmService.instance.processPendingAlarm();
     });
   }
 

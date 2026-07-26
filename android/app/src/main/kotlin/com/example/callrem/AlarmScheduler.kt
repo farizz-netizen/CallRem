@@ -20,9 +20,9 @@ class AlarmScheduler(private val context: Context) {
         Log.i("CallRem_AlarmScheduler", "--> Scheduling setAlarmClock: id=$reminderId, title='$title', triggerTimeMillis=$triggerTimeMillis")
         val requestCode = reminderId.hashCode().let { if (it < 0) -it else it }
 
-        // Activity PendingIntent for setAlarmClock AlarmClockInfo
+        // Activity Intent for direct launch of dedicated AlarmActivity
         val showIntent = Intent(context, AlarmActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
             putExtra("from_alarm", true)
             putExtra("reminder_id", reminderId)
         }

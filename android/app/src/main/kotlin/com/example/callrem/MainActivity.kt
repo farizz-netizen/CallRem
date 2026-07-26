@@ -18,6 +18,7 @@ class MainActivity : FlutterActivity() {
     private lateinit var overlayManager: OverlayManager
     private lateinit var alarmScheduler: AlarmScheduler
     private var initialAlarmReminderId: String? = null
+    private var channel: MethodChannel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         Log.i("CallRem_MainActivity", "===> MainActivity.onCreate() called! Intent extras=${intent?.extras}")
@@ -29,6 +30,7 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         Log.i("CallRem_MainActivity", "===> MainActivity.onResume() called!")
+        triggerFlutterAlarmScreen()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -37,9 +39,11 @@ class MainActivity : FlutterActivity() {
         setIntent(intent)
         configureWindowFlags()
         extractAlarmPayload(intent)
+        triggerFlutterAlarmScreen()
     }
 
     private fun configureWindowFlags() {
+        Log.i("CallRem_MainActivity", "--> Configuring Window & Keyguard flags (showWhenLocked, turnScreenOn)...")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
@@ -60,6 +64,14 @@ class MainActivity : FlutterActivity() {
         if (intent != null && intent.getBooleanExtra("from_alarm", false)) {
             initialAlarmReminderId = intent.getStringExtra("reminder_id")
             Log.i("CallRem_MainActivity", "Extracted alarm payload in MainActivity: $initialAlarmReminderId")
+        }
+    }
+
+    private fun triggerFlutterAlarmScreen() {
+        val payload = initialAlarmReminderId
+        if (payload != null && channel != null) {
+            Log.i("CallRem_MainActivity", "--> Invoking onAlarmTriggered MethodChannel for reminderId: $payload")
+            channel?.invokeMethod("onAlarmTriggered", payload)
         }
     }
 
@@ -94,7 +106,8 @@ class MainActivity : FlutterActivity() {
         }
 
         // Native Alarm Scheduler Channel
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SCHEDULER_CHANNEL).setMethodCallHandler { call, result ->
+        channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SCHEDULER_CHANNEL)
+        channel?.setMethodCallHandler { call, result ->
             when (call.method) {
                 "scheduleAlarm" -> {
                     val reminderId = call.argument<String>("reminderId") ?: ""
@@ -127,8 +140,18 @@ class MainActivity : FlutterActivity() {
                     Log.i("CallRem_MainActivity", "MethodChannel getInitialAlarmPayload returning: $payload")
                     result.success(payload)
                 }
+                "dismissAlarmActivity" -> {
+                    Log.i("CallRem_MainActivity", "MethodChannel dismissAlarmActivity called")
+                    val serviceIntent = Intent(applicationContext, AlarmForegroundService::class.java).apply {
+                        action = AlarmForegroundService.ACTION_STOP
+                    }
+                    applicationContext.startService(serviceIntent)
+                    result.success(true)
+                }
                 else -> result.notImplemented()
             }
         }
+
+        triggerFlutterAlarmScreen()
     }
 }

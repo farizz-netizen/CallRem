@@ -8,7 +8,6 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import '../main.dart';
 import '../models/reminder_data.dart';
 import '../models/repeat_option.dart';
-import '../screens/alarm_screen.dart';
 import 'native_alarm_service.dart';
 import 'overlay_service.dart';
 import 'reminder_repository.dart';
@@ -90,19 +89,9 @@ class AlarmService {
     // 4. Start 30-second Ringing Countdown Timer
     _startCountdownTimer();
 
-    // 5. Push AlarmScreen to globalNavigatorKey for immediate display
-    if (globalNavigatorKey.currentState != null) {
-      debugPrint("AlarmService: Pushing AlarmScreen to globalNavigatorKey for '${reminder.title}'");
-      globalNavigatorKey.currentState?.push(
-        PageRouteBuilder(
-          pageBuilder: (context, animation, secondaryAnimation) => AlarmScreen(reminder: reminder),
-          transitionsBuilder: (context, animation, secondaryAnimation, child) {
-            return FadeTransition(opacity: animation, child: child);
-          },
-        ),
-      );
-    } else {
-      debugPrint("AlarmService ERROR: globalNavigatorKey.currentState is NULL!");
+    // 5. Pop any modal dialogs so CallRemApp root switcher renders AlarmScreen cleanly
+    if (globalNavigatorKey.currentState != null && globalNavigatorKey.currentState!.canPop()) {
+      globalNavigatorKey.currentState?.popUntil((route) => route.isFirst);
     }
   }
 
@@ -157,11 +146,11 @@ class AlarmService {
     _timer?.cancel();
     _timer = null;
 
-    // 1. Stop Native Foreground Service & Native Vibration immediately
+    // 1. Stop Native Foreground Service & Dismiss Native AlarmActivity immediately
     try {
-      await NativeAlarmService.instance.stopNativeService();
+      await NativeAlarmService.instance.dismissAlarmActivity();
     } catch (e) {
-      debugPrint("AlarmService: Error stopping native service: $e");
+      debugPrint("AlarmService: Error dismissing native AlarmActivity: $e");
     }
 
     // 2. Stop Flutter Vibration
@@ -198,8 +187,7 @@ class AlarmService {
     currentSession.value = null;
 
     if (globalNavigatorKey.currentState != null && globalNavigatorKey.currentState!.canPop()) {
-      debugPrint("AlarmService: Popping AlarmScreen from globalNavigatorKey...");
-      globalNavigatorKey.currentState?.pop();
+      globalNavigatorKey.currentState?.popUntil((route) => route.isFirst);
     }
 
     debugPrint("AlarmService: Alarm session ended cleanly.");
