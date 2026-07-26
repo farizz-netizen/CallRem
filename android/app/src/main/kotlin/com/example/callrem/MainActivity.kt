@@ -21,25 +21,41 @@ class MainActivity : FlutterActivity() {
     private var channel: MethodChannel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        Log.i("CallRem_MainActivity", "===> MainActivity.onCreate() called! Intent extras=${intent?.extras}")
+        Log.i("CallRem_MainActivity", "====> [LOG:Native] MainActivity.onCreate() called! Intent extras=${intent?.extras}")
         super.onCreate(savedInstanceState)
         configureWindowFlags()
         extractAlarmPayload(intent)
     }
 
+    override fun onStart() {
+        Log.i("CallRem_MainActivity", "====> [LOG:Native] MainActivity.onStart() called!")
+        super.onStart()
+    }
+
     override fun onResume() {
         super.onResume()
-        Log.i("CallRem_MainActivity", "===> MainActivity.onResume() called!")
-        triggerFlutterAlarmScreen()
+        Log.i("CallRem_MainActivity", "====> [LOG:Native] MainActivity.onResume() called!")
+    }
+
+    override fun onPause() {
+        Log.i("CallRem_MainActivity", "====> [LOG:Native] MainActivity.onPause() called!")
+        super.onPause()
+    }
+
+    override fun onStop() {
+        Log.i("CallRem_MainActivity", "====> [LOG:Native] MainActivity.onStop() called!")
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        Log.i("CallRem_MainActivity", "====> [LOG:Native] MainActivity.onDestroy() called!")
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
-        Log.i("CallRem_MainActivity", "===> MainActivity.onNewIntent() called! Extras=${intent.extras}")
+        Log.i("CallRem_MainActivity", "====> [LOG:Native] MainActivity.onNewIntent() called! Extras=${intent.extras}")
         super.onNewIntent(intent)
         setIntent(intent)
-        configureWindowFlags()
-        extractAlarmPayload(intent)
-        triggerFlutterAlarmScreen()
     }
 
     private fun configureWindowFlags() {
@@ -70,8 +86,14 @@ class MainActivity : FlutterActivity() {
     private fun triggerFlutterAlarmScreen() {
         val payload = initialAlarmReminderId
         if (payload != null && channel != null) {
-            Log.i("CallRem_MainActivity", "--> Invoking onAlarmTriggered MethodChannel for reminderId: $payload")
-            channel?.invokeMethod("onAlarmTriggered", payload)
+            val keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+            val isLocked = keyguardManager.isKeyguardLocked
+            val payloadMap = mapOf(
+                "reminderId" to payload,
+                "isLocked" to isLocked
+            )
+            Log.i("CallRem_MainActivity", "--> Invoking onAlarmTriggered MethodChannel for payload map: $payloadMap")
+            channel?.invokeMethod("onAlarmTriggered", payloadMap)
         }
     }
 
@@ -137,8 +159,14 @@ class MainActivity : FlutterActivity() {
                 "getInitialAlarmPayload" -> {
                     val payload = initialAlarmReminderId
                     initialAlarmReminderId = null
-                    Log.i("CallRem_MainActivity", "MethodChannel getInitialAlarmPayload returning: $payload")
-                    result.success(payload)
+                    val keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+                    val isLocked = keyguardManager.isKeyguardLocked
+                    val payloadMap = mapOf(
+                        "reminderId" to payload,
+                        "isLocked" to isLocked
+                    )
+                    Log.i("CallRem_MainActivity", "MethodChannel getInitialAlarmPayload returning map: $payloadMap")
+                    result.success(payloadMap)
                 }
                 "dismissAlarmActivity" -> {
                     Log.i("CallRem_MainActivity", "MethodChannel dismissAlarmActivity called")

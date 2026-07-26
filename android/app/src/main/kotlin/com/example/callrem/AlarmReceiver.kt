@@ -21,7 +21,7 @@ class AlarmReceiver : BroadcastReceiver() {
         }
 
         // 1. Start Native Foreground Service (Silent background channel with native ringtone + vibration + WakeLock)
-        Log.i("CallRem_AlarmReceiver", "--> Starting AlarmForegroundService for ID: $reminderId...")
+        Log.i("CallRem_AlarmReceiver", "====> Starting AlarmForegroundService...")
         val serviceIntent = Intent(context, AlarmForegroundService::class.java).apply {
             action = AlarmForegroundService.ACTION_START
             putExtra("reminder_id", reminderId)

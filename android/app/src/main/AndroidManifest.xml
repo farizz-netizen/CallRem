@@ -58,6 +58,7 @@
         <activity
             android:name=".AlarmActivity"
             android:exported="true"
+            android:launchMode="singleInstance"
             android:taskAffinity="com.example.callrem.alarm"
             android:excludeFromRecents="true"
             android:theme="@style/LaunchTheme"

@@ -14,26 +14,13 @@ class MainApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        Log.i("CallRem_MainApplication", "===> Pre-warming FlutterEngine for instant AlarmActivity launch...")
-        try {
-            val flutterEngine = FlutterEngine(this)
+        Log.i("CallRem_MainApplication", "====> [LOG:Native] MainApplication.onCreate() CALLED")
 
-            // CRITICAL: Register all Flutter plugins on the pre-warmed engine!
-            Log.i("CallRem_MainApplication", "--> Registering GeneratedPluginRegistrant on cached FlutterEngine...")
-            GeneratedPluginRegistrant.registerWith(flutterEngine)
-            Log.i("CallRem_MainApplication", "<-- GeneratedPluginRegistrant registered successfully!")
-
-            Log.i("CallRem_MainApplication", "--> Executing Dart entrypoint (main.dart)...")
-            flutterEngine.dartExecutor.executeDartEntrypoint(
-                DartExecutor.DartEntrypoint.createDefault()
-            )
-            Log.i("CallRem_MainApplication", "<-- executeDartEntrypoint() executed successfully! Dart VM is running.")
-
-            FlutterEngineCache.getInstance().put(ALARM_ENGINE_ID, flutterEngine)
-            val cached = FlutterEngineCache.getInstance().get(ALARM_ENGINE_ID)
-            Log.i("CallRem_MainApplication", "<--- FlutterEngine cached with ID '$ALARM_ENGINE_ID'. Cache lookup is null? ${cached == null}")
-        } catch (e: Exception) {
-            Log.e("CallRem_MainApplication", "!!! Error pre-warming FlutterEngine", e)
+        // Set global uncaught exception handler to catch crashes
+        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            Log.e("CallRem_MainApplication", "====> [LOG:Native:CRASH] UNCAUGHT EXCEPTION on thread ${thread.name}: ${throwable.message}", throwable)
+            defaultHandler?.uncaughtException(thread, throwable)
         }
     }
 }

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:vibration/vibration.dart';
@@ -16,16 +15,19 @@ import 'reminder_repository.dart';
 class AlarmSession {
   final ReminderData reminder;
   final int secondsLeft;
+  final bool isLocked;
 
   const AlarmSession({
     required this.reminder,
     required this.secondsLeft,
+    this.isLocked = false,
   });
 
-  AlarmSession copyWith({int? secondsLeft}) {
+  AlarmSession copyWith({int? secondsLeft, bool? isLocked}) {
     return AlarmSession(
       reminder: reminder,
       secondsLeft: secondsLeft ?? this.secondsLeft,
+      isLocked: isLocked ?? this.isLocked,
     );
   }
 }
@@ -57,18 +59,22 @@ class AlarmService {
   ///
   /// If an alarm is already ringing, it safely terminates the existing session
   /// before initiating the new alarm session.
-  Future<void> startAlarm(ReminderData reminder) async {
+  Future<void> startAlarm(ReminderData reminder, {bool isLocked = false}) async {
     // Prevent duplicate triggers for same active reminder
     if (_isRinging && currentSession.value?.reminder.id == reminder.id) {
       debugPrint("AlarmService: Alarm for ${reminder.id} is already ringing.");
       return;
     }
 
-    // Stop any ongoing alarm session clean first
-    await stopAlarm();
+    // Stop any ongoing alarm session clean first without dismissing Activity
+    await stopAlarm(dismissActivity: false);
 
     _isRinging = true;
-    currentSession.value = AlarmSession(reminder: reminder, secondsLeft: 30);
+    currentSession.value = AlarmSession(
+      reminder: reminder,
+      secondsLeft: 30,
+      isLocked: isLocked,
+    );
     debugPrint(
         "AlarmService: Starting alarm session for '${reminder.title}' (ID: ${reminder.id})");
 
@@ -80,11 +86,8 @@ class AlarmService {
       debugPrint("AlarmService: Failed to acquire WakeLock: $e");
     }
 
-    // 2. Start Audio Playback
-    await _startAudio(reminder.ringtone);
-
-    // 3. Start Vibration
-    await _startVibration();
+    // 2. Audio Playback & Vibration are managed natively by AlarmForegroundService to avoid overlapping ringtones.
+    debugPrint("AlarmService: Audio & Vibration active via native AlarmForegroundService.");
 
     // 4. Start 30-second Ringing Countdown Timer
     _startCountdownTimer();
@@ -142,15 +145,17 @@ class AlarmService {
   /// - Vibration is cancelled immediately
   /// - Timer is cancelled immediately
   /// - `currentSession` notifier is reset to null
-  Future<void> stopAlarm() async {
+  Future<void> stopAlarm({bool dismissActivity = true}) async {
     _timer?.cancel();
     _timer = null;
 
     // 1. Stop Native Foreground Service & Dismiss Native AlarmActivity immediately
-    try {
-      await NativeAlarmService.instance.dismissAlarmActivity();
-    } catch (e) {
-      debugPrint("AlarmService: Error dismissing native AlarmActivity: $e");
+    if (dismissActivity) {
+      try {
+        await NativeAlarmService.instance.dismissAlarmActivity();
+      } catch (e) {
+        debugPrint("AlarmService: Error dismissing native AlarmActivity: $e");
+      }
     }
 
     // 2. Stop Flutter Vibration
@@ -194,46 +199,6 @@ class AlarmService {
   }
 
   // ── Internal Helpers ──────────────────────────────────────────────────
-
-  Future<void> _startAudio(String ringtone) async {
-    try {
-      await _audioPlayer.setLoopMode(LoopMode.one);
-
-      if (ringtone.contains('/') || ringtone.contains('\\')) {
-        // Custom device ringtone path
-        final file = File(ringtone);
-        if (file.existsSync()) {
-          await _audioPlayer.setFilePath(ringtone);
-        } else {
-          debugPrint(
-              "AlarmService WARNING: Custom ringtone file not found at '$ringtone'. Falling back to default asset.");
-          await _audioPlayer.setAsset('assets/audio/default.mp3');
-        }
-      } else {
-        // Preset asset ringtone
-        final formattedName = ringtone.toLowerCase().replaceAll(' ', '_');
-        final assetPath = 'assets/audio/$formattedName.mp3';
-        try {
-          await _audioPlayer.setAsset(assetPath);
-        } catch (_) {
-          debugPrint(
-              "AlarmService WARNING: Preset asset '$assetPath' missing. Falling back to default.mp3");
-          await _audioPlayer.setAsset('assets/audio/default.mp3');
-        }
-      }
-
-      await _audioPlayer.play();
-      debugPrint("AlarmService: Playing ringtone '$ringtone'");
-    } catch (e) {
-      debugPrint(
-          "AlarmService ERROR: Audio playback failed for ringtone '$ringtone': $e");
-    }
-  }
-
-  Future<void> _startVibration() async {
-    // Vibration is managed natively by AlarmForegroundService to ensure a single unified vibration session.
-    debugPrint("AlarmService: Vibration active via native AlarmForegroundService.");
-  }
 
   void _startCountdownTimer() {
     _timer?.cancel();

@@ -4,6 +4,7 @@
 /// box via [ReminderRepository], then launches [CallRemApp].
 library;
 
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 
@@ -22,9 +23,29 @@ final GlobalKey<NavigatorState> globalNavigatorKey = GlobalKey<NavigatorState>()
 
 /// Application bootstrap.
 Future<void> main() async {
+  debugPrint("====> [LOG:Dart] main() STARTED");
+
+  // Catch uncaught Flutter framework errors
+  FlutterError.onError = (FlutterErrorDetails details) {
+    debugPrint("====> [LOG:Dart:EXCEPTION] Uncaught FlutterError: ${details.exception}\nStack:\n${details.stack}");
+  };
+
+  // Catch uncaught asynchronous errors
+  PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
+    debugPrint("====> [LOG:Dart:EXCEPTION] Uncaught Async Error: $error\nStack:\n$stack");
+    return true;
+  };
+
+  debugPrint("====> [LOG:Dart] Calling WidgetsFlutterBinding.ensureInitialized()");
   WidgetsFlutterBinding.ensureInitialized();
 
+  // Log first frame render
+  WidgetsBinding.instance.addPostFrameCallback((Duration timeStamp) {
+    debugPrint("====> [LOG:Dart] FIRST FLUTTER FRAME RENDERED! Timestamp: $timeStamp");
+  });
+
   // ── Hive setup ──────────────────────────────────────────────────────────
+  debugPrint("====> [LOG:Dart] Initializing HiveFlutter...");
   await Hive.initFlutter();
 
   // Register adapters exactly once. Guard against hot-restart double-registration.
@@ -38,30 +59,43 @@ Future<void> main() async {
     Hive.registerAdapter(ReminderCategoryAdapter());
   }
 
-  // Open the box and load saved data before first frame.
+  debugPrint("====> [LOG:Dart] Loading ReminderRepository...");
   await ReminderRepository.instance.init();
 
-  // Initialise notification plugin and timezone database.
+  debugPrint("====> [LOG:Dart] Initializing NotificationService...");
   await NotificationService.instance.init();
 
-  // Initialise native overlay channel handler.
+  debugPrint("====> [LOG:Dart] Initializing OverlayService...");
   OverlayService.instance.init();
 
-  // Touch NativeAlarmService instance to register MethodChannel listener.
+  debugPrint("====> [LOG:Dart] Touching NativeAlarmService.instance...");
   NativeAlarmService.instance;
 
+  debugPrint("====> [LOG:Dart] Requesting notification permissions...");
   await NotificationService.instance.requestPermissions();
 
-  // Detect if app was launched directly by an alarm before rendering initial frame.
+  debugPrint("====> [LOG:Dart] Requesting initial alarm payload from NativeAlarmService...");
   final launchPayload = await NativeAlarmService.instance.getInitialAlarmPayload();
-  if (launchPayload != null && launchPayload.isNotEmpty) {
-    final initialReminder = ReminderRepository.instance.getReminder(launchPayload);
-    if (initialReminder != null) {
-      debugPrint("main(): App launched directly by alarm. Setting active alarm session BEFORE first frame for '${initialReminder.title}'");
-      AlarmService.instance.startAlarm(initialReminder);
+  debugPrint("====> [LOG:Dart] Received initial alarm payload: $launchPayload");
+  if (launchPayload != null) {
+    String? reminderId;
+    bool isLocked = false;
+    if (launchPayload is Map) {
+      reminderId = launchPayload['reminderId'] as String?;
+      isLocked = (launchPayload['isLocked'] as bool?) ?? false;
+    } else if (launchPayload is String) {
+      reminderId = launchPayload;
+    }
+    if (reminderId != null && reminderId.isNotEmpty) {
+      final initialReminder = ReminderRepository.instance.getReminder(reminderId);
+      if (initialReminder != null) {
+        debugPrint("====> [LOG:Dart] App launched directly by alarm. Starting alarm for '${initialReminder.title}' (isLocked: $isLocked)");
+        AlarmService.instance.startAlarm(initialReminder, isLocked: isLocked);
+      }
     }
   }
 
+  debugPrint("====> [LOG:Dart] Executing runApp(const CallRemApp())...");
   runApp(const CallRemApp());
 }
 
