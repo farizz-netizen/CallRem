@@ -17,6 +17,7 @@ import '../widgets/form_field_row.dart';
 import '../widgets/overlay_permission_dialog.dart';
 import '../widgets/repeat_sheet.dart';
 import '../widgets/ringtone_sheet.dart';
+import '../widgets/voice_recorder_widget.dart';
 
 /// Month name abbreviations for date formatting.
 const _months = [
@@ -52,6 +53,7 @@ class _AddReminderPageState extends State<AddReminderPage> {
   RepeatOption _repeatOption = RepeatOption.never;
   ReminderCategory _category = ReminderCategory.personal;
   bool _voiceReminder = false;
+  String? _voiceNotePath;
   String _ringtone = 'Default';
 
   @override
@@ -67,6 +69,7 @@ class _AddReminderPageState extends State<AddReminderPage> {
       _repeatOption = existing.repeat;
       _category = existing.category;
       _voiceReminder = existing.voiceReminder;
+      _voiceNotePath = existing.voiceNotePath;
       _ringtone = existing.ringtone;
     }
   }
@@ -173,6 +176,7 @@ class _AddReminderPageState extends State<AddReminderPage> {
         existing.repeat == _repeatOption &&
         existing.category == _category &&
         existing.voiceReminder == _voiceReminder &&
+        existing.voiceNotePath == _voiceNotePath &&
         existing.ringtone == _ringtone &&
         existing.notes == notes) {
       Navigator.of(context).pop();
@@ -187,7 +191,8 @@ class _AddReminderPageState extends State<AddReminderPage> {
       time: _selectedTime,
       repeat: _repeatOption,
       category: _category,
-      voiceReminder: _voiceReminder,
+      voiceReminder: _voiceReminder || (_voiceNotePath != null && _voiceNotePath!.isNotEmpty),
+      voiceNotePath: _voiceNotePath,
       ringtone: _ringtone,
       notes: notes,
     );
@@ -391,18 +396,39 @@ class _AddReminderPageState extends State<AddReminderPage> {
               // 7 ─ Voice Reminder
               AnimatedSection(
                 delay: 6,
-                child: FormFieldRow(
-                  icon: Icons.mic_outlined,
-                  label: 'Voice Reminder',
-                  value: 'Get a voice alert for this reminder',
-                  trailing: Switch(
-                    value: _voiceReminder,
-                    onChanged: (v) => setState(() => _voiceReminder = v),
-                    activeThumbColor: AppDesign.accent,
-                    activeTrackColor: AppDesign.accent.withValues(alpha: 0.4),
-                    inactiveThumbColor: AppDesign.onSurfaceMuted,
-                    inactiveTrackColor: AppDesign.card,
-                  ),
+                child: Column(
+                  children: [
+                    FormFieldRow(
+                      icon: Icons.mic_outlined,
+                      label: 'Voice Reminder',
+                      value: 'Get a voice alert for this reminder',
+                      trailing: Switch(
+                        value: _voiceReminder,
+                        onChanged: (v) {
+                          setState(() {
+                            _voiceReminder = v;
+                          });
+                        },
+                        activeThumbColor: AppDesign.accent,
+                        activeTrackColor: AppDesign.accent.withValues(alpha: 0.4),
+                        inactiveThumbColor: AppDesign.onSurfaceMuted,
+                        inactiveTrackColor: AppDesign.card,
+                      ),
+                    ),
+                    if (_voiceReminder || _voiceNotePath != null) ...[
+                      const SizedBox(height: AppDesign.spaceSm),
+                      VoiceRecorderWidget(
+                        initialPath: _voiceNotePath,
+                        onChanged: (path) {
+                          setState(() {
+                            _voiceNotePath = path;
+                            if (path != null) _voiceReminder = true;
+                          });
+                        },
+                      ),
+                      const SizedBox(height: AppDesign.spaceSm),
+                    ],
+                  ],
                 ),
               ),
               _divider(),

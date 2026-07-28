@@ -10,24 +10,35 @@ import '../models/repeat_option.dart';
 import 'native_alarm_service.dart';
 import 'overlay_service.dart';
 import 'reminder_repository.dart';
+import 'voice_service.dart';
 
-/// Active alarm session model representing an ongoing ringing alarm.
+/// Operational state of an active alarm session.
+enum AlarmSessionState { ringing, inCall }
+
+/// Active alarm session model representing an ongoing ringing or answered call alarm.
 class AlarmSession {
   final ReminderData reminder;
   final int secondsLeft;
   final bool isLocked;
+  final AlarmSessionState state;
 
   const AlarmSession({
     required this.reminder,
     required this.secondsLeft,
     this.isLocked = false,
+    this.state = AlarmSessionState.ringing,
   });
 
-  AlarmSession copyWith({int? secondsLeft, bool? isLocked}) {
+  AlarmSession copyWith({
+    int? secondsLeft,
+    bool? isLocked,
+    AlarmSessionState? state,
+  }) {
     return AlarmSession(
       reminder: reminder,
       secondsLeft: secondsLeft ?? this.secondsLeft,
       isLocked: isLocked ?? this.isLocked,
+      state: state ?? this.state,
     );
   }
 }
@@ -130,10 +141,39 @@ class AlarmService {
   }
 
 
-  /// Handles user answering the reminder.
+  /// Handles user answering the reminder call.
+  ///
+  /// Transitions the active session state from [AlarmSessionState.ringing] to
+  /// [AlarmSessionState.inCall], stopping native ringtone & vibration while
+  /// keeping the Activity alive and rendering [InCallScreen].
   Future<void> answer() async {
     debugPrint("AlarmService: Alarm answered.");
-    await stopAlarm();
+    _timer?.cancel();
+    _timer = null;
+
+    // Stop native ringtone and vibration immediately
+    try {
+      await NativeAlarmService.instance.stopNativeService();
+    } catch (e) {
+      debugPrint("AlarmService: Error stopping native ringtone service: $e");
+    }
+    try {
+      await Vibration.cancel();
+    } catch (_) {}
+
+    // Transition session state to inCall (keeps session non-null so AppShell/HomePage never renders)
+    if (currentSession.value != null) {
+      currentSession.value = currentSession.value!.copyWith(
+        state: AlarmSessionState.inCall,
+      );
+    }
+  }
+
+  /// Ends the active call session, stops audio playback, releases wakelock,
+  /// and finishes native AlarmActivity to return the user to the previous app.
+  Future<void> endCall() async {
+    debugPrint("AlarmService: End Call pressed.");
+    await stopAlarm(dismissActivity: true);
   }
 
   /// Handles user declining the reminder.
@@ -162,6 +202,7 @@ class AlarmService {
         voiceReminder: false,
         ringtone: activeReminder.ringtone,
         notes: activeReminder.notes,
+        voiceNotePath: activeReminder.voiceNotePath,
       );
 
       await ReminderRepository.instance.add(snoozeReminder);
@@ -180,6 +221,9 @@ class AlarmService {
   Future<void> stopAlarm({bool dismissActivity = true}) async {
     _timer?.cancel();
     _timer = null;
+
+    // 0. Stop any ongoing voice note playback
+    await VoiceService.instance.stopAlarmVoiceNote();
 
     // 1. Stop Native Foreground Service & Dismiss Native AlarmActivity immediately
     if (dismissActivity) {

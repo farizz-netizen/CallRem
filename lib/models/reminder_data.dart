@@ -13,6 +13,7 @@ class ReminderData {
   final RepeatOption repeat;
   final ReminderCategory category;
   final bool voiceReminder;
+  final String? voiceNotePath;
   final String ringtone;
   final String notes;
 
@@ -25,6 +26,7 @@ class ReminderData {
     this.repeat = RepeatOption.never,
     this.category = ReminderCategory.personal,
     this.voiceReminder = false,
+    this.voiceNotePath,
     this.ringtone = 'Default',
     this.notes = '',
   });

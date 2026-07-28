@@ -30,6 +30,7 @@ import 'package:flutter/foundation.dart';
 import '../models/reminder_data.dart';
 import '../models/repeat_option.dart';
 import 'notification_service.dart';
+import 'voice_service.dart';
 
 /// The Hive box name used to persist reminders.
 const _kBoxName = 'reminders';
@@ -122,6 +123,7 @@ class ReminderRepository {
         voiceReminder: reminder.voiceReminder,
         ringtone: reminder.ringtone,
         notes: reminder.notes,
+        voiceNotePath: reminder.voiceNotePath,
       );
 
       await _box.put(updated.id, updated);
@@ -167,6 +169,13 @@ class ReminderRepository {
 
   /// Replaces the stored reminder that shares [reminder]'s id.
   Future<void> update(ReminderData reminder) async {
+    final oldReminder = _box.get(reminder.id);
+    if (oldReminder != null &&
+        oldReminder.voiceNotePath != null &&
+        oldReminder.voiceNotePath != reminder.voiceNotePath) {
+      // If voice note was replaced or removed, delete old file
+      unawaited(VoiceService.instance.deleteRecording(oldReminder.voiceNotePath!));
+    }
     await _box.put(reminder.id, reminder);
     _refresh();
     // Cancel previous and reschedule with new details.
@@ -176,6 +185,10 @@ class ReminderRepository {
 
   /// Deletes the reminder with the given [id].
   Future<void> delete(String id) async {
+    final reminder = _box.get(id);
+    if (reminder != null && reminder.voiceNotePath != null) {
+      unawaited(VoiceService.instance.deleteRecording(reminder.voiceNotePath!));
+    }
     await _box.delete(id);
     _refresh();
     unawaited(NotificationService.instance.cancelReminder(id));

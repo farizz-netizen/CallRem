@@ -22,6 +22,7 @@ import 'models/hive_adapters.dart';
 import 'models/reminder_data.dart';
 import 'screens/alarm_screen.dart';
 import 'screens/app_shell.dart';
+import 'screens/in_call_screen.dart';
 import 'services/alarm_service.dart';
 import 'services/native_alarm_service.dart';
 import 'services/notification_service.dart';
@@ -171,6 +172,10 @@ class CallRemApp extends StatelessWidget {
         valueListenable: AlarmService.instance.currentSession,
         builder: (context, session, child) {
           if (session != null) {
+            if (session.state == AlarmSessionState.inCall) {
+              debugPrint("====> [LOG:Dart] ValueListenableBuilder → InCallScreen for '${session.reminder.title}'");
+              return InCallScreen(reminder: session.reminder);
+            }
             debugPrint("====> [LOG:Dart] ValueListenableBuilder → AlarmScreen for '${session.reminder.title}'");
             return AlarmScreen(reminder: session.reminder);
           }

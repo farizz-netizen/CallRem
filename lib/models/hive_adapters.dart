@@ -44,12 +44,13 @@ class ReminderDataAdapter extends TypeAdapter<ReminderData> {
       voiceReminder: fields[8] as bool? ?? false,
       ringtone: fields[9] as String? ?? 'Default',
       notes: fields[10] as String? ?? '',
+      voiceNotePath: fields[11] as String?,
     );
   }
 
   @override
   void write(BinaryWriter writer, ReminderData obj) {
-    writer.writeByte(11); // number of fields
+    writer.writeByte(12); // number of fields
     writer
       ..writeByte(0)
       ..write(obj.id)
@@ -72,7 +73,9 @@ class ReminderDataAdapter extends TypeAdapter<ReminderData> {
       ..writeByte(9)
       ..write(obj.ringtone)
       ..writeByte(10)
-      ..write(obj.notes);
+      ..write(obj.notes)
+      ..writeByte(11)
+      ..write(obj.voiceNotePath);
   }
 }
 

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/alarm_service.dart';
 import '../services/overlay_service.dart';
 import '../theme/app_design.dart';
 
@@ -7,7 +8,14 @@ class OverlayPermissionDialog extends StatelessWidget {
   const OverlayPermissionDialog({super.key});
 
   /// Checks if overlay permission is granted; if not, shows the dialog.
+  /// Never shows during an active alarm session.
   static Future<bool> showIfNeeded(BuildContext context) async {
+    // Never show overlay dialog during an active alarm call session
+    if (AlarmService.instance.isRinging ||
+        AlarmService.instance.currentSession.value != null) {
+      return false;
+    }
+
     final bool isGranted = await OverlayService.instance.checkPermission();
     if (isGranted) return true;
 

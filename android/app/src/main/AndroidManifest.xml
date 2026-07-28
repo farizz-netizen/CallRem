@@ -3,6 +3,9 @@
     <!-- flutter_local_notifications: post notifications (Android 13+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- microphone: record voice reminders -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
     <!-- flutter_local_notifications: schedule exact alarms (Android 12+) -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
