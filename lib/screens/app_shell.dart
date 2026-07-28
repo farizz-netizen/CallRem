@@ -7,7 +7,6 @@ library;
 import 'package:flutter/material.dart';
 
 import '../services/native_alarm_service.dart';
-import '../services/notification_service.dart';
 import '../services/reminder_repository.dart';
 import '../theme/app_design.dart';
 import '../widgets/bottom_nav_bar.dart';
@@ -37,14 +36,16 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    // Request notification and overlay permissions after the first frame
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      await NotificationService.instance.requestPermissions();
+      // Safety net: if this is a warm-engine alarm launch, the MethodChannel
+      // "onAlarmTriggered" arrived and set the session before AppShell built.
+      // processPendingAlarm() handles any edge case where the reminder wasn't
+      // in the repository yet when the payload arrived.
+      await NativeAlarmService.instance.processPendingAlarm();
+
       if (mounted) {
         await OverlayPermissionDialog.showIfNeeded(context);
       }
-      await NotificationService.instance.checkLaunchNotification();
-      await NativeAlarmService.instance.processPendingAlarm();
     });
   }
 

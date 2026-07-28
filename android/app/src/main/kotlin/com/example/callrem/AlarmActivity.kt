@@ -12,147 +12,186 @@ import io.flutter.embedding.android.FlutterActivityLaunchConfigs
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
+/**
+ * Dedicated full-screen alarm activity.
+ *
+ * Engine strategy
+ * ───────────────
+ * Uses the engine pre-warmed by [MainApplication].  If the cache is empty
+ * (first-ever cold start before warm-up completes) [getCachedEngineId] returns
+ * null and FlutterActivity falls back to creating a fresh engine — the Dart
+ * `main()` will then run [getInitialAlarmPayload] before `runApp()` to set the
+ * session before the first frame.
+ *
+ * Payload delivery — TWO paths, ONE guard
+ * ──────────────────────────────────────
+ * Path A (warm engine): [configureFlutterEngine] is called on an already-running
+ * Dart isolate.  The channel is registered and [onAlarmTriggered] is invoked
+ * immediately.  [NativeAlarmService]'s handler is already set up; it processes
+ * the message before the next vsync, so the first rendered frame is AlarmScreen.
+ *
+ * Path B (fresh engine): [configureFlutterEngine] runs BEFORE Dart's `main()`
+ * starts.  The channel is registered with the payload cached natively.  When
+ * Dart calls [getInitialAlarmPayload] (before `runApp()`), the payload is
+ * returned and [AlarmService.currentSession] is set — first frame = AlarmScreen.
+ *
+ * The [payloadDelivered] guard ensures only ONE delivery occurs regardless of path.
+ */
 class AlarmActivity : FlutterActivity() {
-    private val SCHEDULER_CHANNEL = "com.example.callrem/alarm_scheduler"
+
+    companion object {
+        private const val TAG = "CallRem_AlarmActivity"
+        private const val CHANNEL_NAME = "com.example.callrem/alarm_scheduler"
+    }
+
     private var alarmReminderId: String? = null
     private var channel: MethodChannel? = null
-    private var isFlutterReady: Boolean = false
+    /** Set to true after the alarm payload has been dispatched to Flutter once. */
+    private var payloadDelivered = false
 
+    // ── Engine selection ──────────────────────────────────────────────────
+
+    /**
+     * Prefer the pre-warmed engine from [MainApplication].
+     * Returning null causes FlutterActivity to create a fresh engine.
+     */
     override fun getCachedEngineId(): String? {
-        return null
+        val cached = io.flutter.embedding.engine.FlutterEngineCache
+            .getInstance()
+            .contains(MainApplication.ALARM_ENGINE_ID)
+        return if (cached) {
+            Log.i(TAG, "getCachedEngineId() — using warm engine '${MainApplication.ALARM_ENGINE_ID}'")
+            MainApplication.ALARM_ENGINE_ID
+        } else {
+            Log.w(TAG, "getCachedEngineId() — warm engine not ready, using fresh engine")
+            null
+        }
     }
 
-    override fun getBackgroundMode(): FlutterActivityLaunchConfigs.BackgroundMode {
-        return FlutterActivityLaunchConfigs.BackgroundMode.opaque
-    }
+    override fun getBackgroundMode(): FlutterActivityLaunchConfigs.BackgroundMode =
+        FlutterActivityLaunchConfigs.BackgroundMode.opaque
+
+    // ── Lifecycle ─────────────────────────────────────────────────────────
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        Log.i("CallRem_AlarmActivity", "====> [LOG:Native] AlarmActivity.onCreate() CALLED")
-        try {
-            super.onCreate(savedInstanceState)
-            Log.i("CallRem_AlarmActivity", "====> [LOG:Native] AlarmActivity: super.onCreate() completed.")
-            configureWindowFlags()
-            extractAlarmPayload(intent)
-        } catch (e: Throwable) {
-            Log.e("CallRem_AlarmActivity", "====> [LOG:Native:EXCEPTION] FATAL ERROR in AlarmActivity.onCreate(): ${e.message}", e)
-            Log.e("CallRem_AlarmActivity", "====> [LOG:Native:STACKTRACE] Call stack for onCreate exception:\n${Log.getStackTraceString(e)}")
-            finishAndRemoveTask()
-        }
+        Log.i(TAG, "onCreate() extras=${intent?.extras}")
+        applyWindowFlags()
+        extractPayload(intent)
+        super.onCreate(savedInstanceState)
     }
 
-    override fun onStart() {
-        Log.i("CallRem_AlarmActivity", "====> [LOG:Native] AlarmActivity.onStart() CALLED")
-        try {
-            super.onStart()
-            Log.i("CallRem_AlarmActivity", "====> [LOG:Native] AlarmActivity: super.onStart() completed.")
-        } catch (e: Throwable) {
-            Log.e("CallRem_AlarmActivity", "====> [LOG:Native:EXCEPTION] FATAL ERROR in AlarmActivity.onStart(): ${e.message}", e)
-        }
-    }
-
-    override fun onResume() {
-        Log.i("CallRem_AlarmActivity", "====> [LOG:Native] AlarmActivity.onResume() CALLED")
-        try {
-            super.onResume()
-            Log.i("CallRem_AlarmActivity", "====> [LOG:Native] AlarmActivity: super.onResume() completed.")
-            deliverAlarmPayloadIfReady()
-        } catch (e: Throwable) {
-            Log.e("CallRem_AlarmActivity", "====> [LOG:Native:EXCEPTION] FATAL ERROR in AlarmActivity.onResume(): ${e.message}", e)
-        }
-    }
-
-    private fun deliverAlarmPayloadIfReady() {
-        val payload = alarmReminderId
-        Log.i("CallRem_AlarmActivity", "====> [LOG:Native] deliverAlarmPayloadIfReady() check: payload=$payload, channelReady=${channel != null}")
-        if (payload != null && channel != null) {
-            val keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-            val isLocked = keyguardManager.isKeyguardLocked
-            val payloadMap = mapOf(
-                "reminderId" to payload,
-                "isLocked" to isLocked
-            )
-            Log.i("CallRem_AlarmActivity", "====> [LOG:Native] Invoking MethodChannel 'onAlarmTriggered' with payload: $payloadMap")
-            channel?.invokeMethod("onAlarmTriggered", payloadMap)
-        } else {
-            Log.i("CallRem_AlarmActivity", "====> [LOG:Native] deliverAlarmPayloadIfReady pending: payload=$payload, channelReady=${channel != null}")
-        }
-    }
-
-    override fun onPause() {
-        Log.i("CallRem_AlarmActivity", "====> [LOG:Native] AlarmActivity.onPause() CALLED. Stack trace:\n${Log.getStackTraceString(Exception("onPause caller stack"))}")
-        try {
-            super.onPause()
-            Log.i("CallRem_AlarmActivity", "====> [LOG:Native] AlarmActivity: super.onPause() completed.")
-        } catch (e: Throwable) {
-            Log.e("CallRem_AlarmActivity", "====> [LOG:Native:EXCEPTION] ERROR in AlarmActivity.onPause(): ${e.message}", e)
-        }
-    }
-
-    override fun onStop() {
-        Log.i("CallRem_AlarmActivity", "====> [LOG:Native] AlarmActivity.onStop() CALLED. Stack trace:\n${Log.getStackTraceString(Exception("onStop caller stack"))}")
-        try {
-            super.onStop()
-            Log.i("CallRem_AlarmActivity", "====> [LOG:Native] AlarmActivity: super.onStop() completed.")
-        } catch (e: Throwable) {
-            Log.e("CallRem_AlarmActivity", "====> [LOG:Native:EXCEPTION] ERROR in AlarmActivity.onStop(): ${e.message}", e)
-        }
-    }
+    override fun onStart()  { Log.i(TAG, "onStart()");  super.onStart() }
+    override fun onResume() { Log.i(TAG, "onResume()"); super.onResume() }
+    override fun onPause()  { Log.i(TAG, "onPause()");  super.onPause() }
+    override fun onStop()   { Log.i(TAG, "onStop()");   super.onStop() }
 
     override fun onDestroy() {
-        Log.i("CallRem_AlarmActivity", "====> [LOG:Native] AlarmActivity.onDestroy() CALLED. Stack trace:\n${Log.getStackTraceString(Exception("onDestroy caller stack"))}")
-        super.onDestroy()
+        Log.i(TAG, "onDestroy()")
         channel?.setMethodCallHandler(null)
+        channel = null
+        super.onDestroy()
     }
 
-    private fun stopNativeForegroundService() {
-        try {
-            val serviceIntent = Intent(applicationContext, AlarmForegroundService::class.java).apply {
-                action = AlarmForegroundService.ACTION_STOP
-            }
-            applicationContext.startService(serviceIntent)
-            Log.i("CallRem_AlarmActivity", "====> [LOG:Native] Sent ACTION_STOP to AlarmForegroundService")
-        } catch (e: Exception) {
-            Log.e("CallRem_AlarmActivity", "====> [LOG:Native:EXCEPTION] Error stopping AlarmForegroundService", e)
-        }
-    }
-
-    private fun dismissAndFinish() {
-        Log.i("CallRem_AlarmActivity", "====> [LOG:Native] dismissAndFinish() CALLED! Caller stack:\n${Log.getStackTraceString(Exception("dismissAndFinish caller stack"))}")
-        stopNativeForegroundService()
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                finishAndRemoveTask()
-            } else {
-                finish()
-            }
-            Log.i("CallRem_AlarmActivity", "====> [LOG:Native] AlarmActivity finish command issued.")
-        } catch (e: Exception) {
-            Log.e("CallRem_AlarmActivity", "====> [LOG:Native:EXCEPTION] Exception finishing AlarmActivity", e)
-            finish()
-        }
+    override fun onNewIntent(intent: Intent) {
+        Log.i(TAG, "onNewIntent() extras=${intent.extras}")
+        super.onNewIntent(intent)
+        setIntent(intent)
+        applyWindowFlags()
+        // A new alarm arrived — reset guard so new payload can be delivered.
+        payloadDelivered = false
+        alarmReminderId = null
+        extractPayload(intent)
+        deliverPayloadNow()
     }
 
     override fun finish() {
-        Log.i("CallRem_AlarmActivity", "====> [LOG:Native] AlarmActivity.finish() INVOKED! Stack trace:\n${Log.getStackTraceString(Exception("finish caller stack"))}")
+        Log.i(TAG, "finish()", Exception("finish() trace"))
         super.finish()
     }
 
     override fun finishAndRemoveTask() {
-        Log.i("CallRem_AlarmActivity", "====> [LOG:Native] AlarmActivity.finishAndRemoveTask() INVOKED! Stack trace:\n${Log.getStackTraceString(Exception("finishAndRemoveTask caller stack"))}")
+        Log.i(TAG, "finishAndRemoveTask()", Exception("finishAndRemoveTask() trace"))
         super.finishAndRemoveTask()
     }
 
-    override fun onNewIntent(intent: Intent) {
-        Log.i("CallRem_AlarmActivity", "====> [LOG:Native] AlarmActivity.onNewIntent() CALLED! Extras=${intent.extras}")
-        super.onNewIntent(intent)
-        setIntent(intent)
-        configureWindowFlags()
-        extractAlarmPayload(intent)
-        deliverAlarmPayloadIfReady()
+    // ── Flutter engine setup ──────────────────────────────────────────────
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        Log.i(TAG, "configureFlutterEngine() — registering MethodChannel")
+        super.configureFlutterEngine(flutterEngine)
+
+        channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_NAME)
+        channel?.setMethodCallHandler { call, result ->
+            Log.i(TAG, "← Dart call: '${call.method}' args=${call.arguments}")
+            when (call.method) {
+
+                // Dart is ready (fresh-engine path only).  Deliver payload now.
+                "flutterReady" -> {
+                    Log.i(TAG, "flutterReady — delivering payload if not already done")
+                    result.success(true)
+                    deliverPayloadNow()
+                }
+
+                // Dart calls this before runApp() to synchronously prime AlarmSession.
+                // Used by the FRESH engine path in main().
+                "getInitialAlarmPayload" -> {
+                    val id = alarmReminderId
+                    alarmReminderId = null   // consume — further calls return null
+                    payloadDelivered = true
+                    val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+                    val map = mapOf("reminderId" to id, "isLocked" to km.isKeyguardLocked)
+                    Log.i(TAG, "getInitialAlarmPayload → $map")
+                    result.success(map)
+                }
+
+                "dismissAlarmActivity" -> {
+                    Log.i(TAG, "dismissAlarmActivity — stopping service and finishing")
+                    stopAlarmService()
+                    result.success(true)
+                    dismissSelf()
+                }
+
+                "stopNativeService" -> {
+                    stopAlarmService()
+                    result.success(true)
+                }
+
+                "scheduleAlarm", "cancelAlarm" -> result.notImplemented()
+
+                else -> result.notImplemented()
+            }
+        }
+
+        // Path A (warm engine): Dart is already running — push payload immediately.
+        // Path B (fresh engine): Dart hasn't started yet — Dart will pull via
+        //                        getInitialAlarmPayload() before runApp().
+        deliverPayloadNow()
     }
 
-    private fun configureWindowFlags() {
-        Log.i("CallRem_AlarmActivity", "====> [LOG:Native] Configuring Window & Keyguard flags (showWhenLocked, turnScreenOn)...")
+    // ── Payload delivery ──────────────────────────────────────────────────
+
+    /**
+     * Pushes "onAlarmTriggered" to Dart exactly once.
+     *
+     * For a warm engine this fires from [configureFlutterEngine].  The Dart
+     * event loop processes the MethodChannel message before the first vsync on
+     * the new surface, so [AlarmService.currentSession] is set before any frame
+     * is rendered — guaranteeing AlarmScreen is the first widget painted.
+     */
+    private fun deliverPayloadNow() {
+        val id = alarmReminderId
+        Log.i(TAG, "deliverPayloadNow() id=$id ch=${channel != null} delivered=$payloadDelivered")
+        if (payloadDelivered || id == null || channel == null) return
+        payloadDelivered = true
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        val map = mapOf("reminderId" to id, "isLocked" to km.isKeyguardLocked)
+        Log.i(TAG, "→ invoking onAlarmTriggered $map")
+        channel?.invokeMethod("onAlarmTriggered", map)
+    }
+
+    // ── Window / payload helpers ──────────────────────────────────────────
+
+    private fun applyWindowFlags() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
@@ -167,57 +206,33 @@ class AlarmActivity : FlutterActivity() {
         }
     }
 
-    private fun extractAlarmPayload(intent: Intent?) {
-        if (intent != null && intent.getBooleanExtra("from_alarm", false)) {
+    private fun extractPayload(intent: Intent?) {
+        if (intent?.getBooleanExtra("from_alarm", false) == true) {
             alarmReminderId = intent.getStringExtra("reminder_id")
-            Log.i("CallRem_AlarmActivity", "====> [LOG:Native] Extracted alarm payload from intent: $alarmReminderId")
+            Log.i(TAG, "extractPayload() reminderId=$alarmReminderId")
         }
     }
 
-    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
-        Log.i("CallRem_AlarmActivity", "====> [LOG:Native] AlarmActivity.configureFlutterEngine() CALLED")
+    private fun stopAlarmService() {
         try {
-            super.configureFlutterEngine(flutterEngine)
-            Log.i("CallRem_AlarmActivity", "====> [LOG:Native] super.configureFlutterEngine() completed.")
-        } catch (e: Throwable) {
-            Log.e("CallRem_AlarmActivity", "====> [LOG:Native:EXCEPTION] Error in super.configureFlutterEngine(): ${e.message}", e)
+            applicationContext.startService(
+                Intent(applicationContext, AlarmForegroundService::class.java).apply {
+                    action = AlarmForegroundService.ACTION_STOP
+                }
+            )
+            Log.i(TAG, "ACTION_STOP sent to AlarmForegroundService")
+        } catch (e: Exception) {
+            Log.e(TAG, "Error stopping AlarmForegroundService", e)
         }
+    }
 
-        Log.i("CallRem_AlarmActivity", "====> [LOG:Native] Registering MethodChannel '$SCHEDULER_CHANNEL'...")
-        channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SCHEDULER_CHANNEL)
-        channel?.setMethodCallHandler { call, result ->
-            Log.i("CallRem_AlarmActivity", "====> [LOG:Native] MethodCall received from Dart: '${call.method}' with arguments: ${call.arguments}")
-            when (call.method) {
-                "flutterReady" -> {
-                    Log.i("CallRem_AlarmActivity", "====> [LOG:Native] Handshake Received: Flutter NativeAlarmService is ready!")
-                    isFlutterReady = true
-                    deliverAlarmPayloadIfReady()
-                    result.success(true)
-                }
-                "getInitialAlarmPayload" -> {
-                    val payload = alarmReminderId
-                    alarmReminderId = null
-                    val keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-                    val isLocked = keyguardManager.isKeyguardLocked
-                    val payloadMap = mapOf(
-                        "reminderId" to payload,
-                        "isLocked" to isLocked
-                    )
-                    Log.i("CallRem_AlarmActivity", "====> [LOG:Native] MethodChannel getInitialAlarmPayload returning map: $payloadMap")
-                    result.success(payloadMap)
-                }
-                "stopNativeService" -> {
-                    Log.i("CallRem_AlarmActivity", "====> [LOG:Native] MethodChannel stopNativeService called")
-                    stopNativeForegroundService()
-                    result.success(true)
-                }
-                "dismissAlarmActivity" -> {
-                    Log.i("CallRem_AlarmActivity", "====> [LOG:Native] MethodChannel dismissAlarmActivity called")
-                    dismissAndFinish()
-                    result.success(true)
-                }
-                else -> result.notImplemented()
-            }
+    private fun dismissSelf() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) finishAndRemoveTask()
+            else finish()
+        } catch (e: Exception) {
+            Log.e(TAG, "dismissSelf() exception", e)
+            finish()
         }
     }
 }

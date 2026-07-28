@@ -39,26 +39,13 @@ class _AlarmScreenState extends State<AlarmScreen>
     );
     _slideController.forward();
 
-    AlarmService.instance.currentSession.addListener(_onSessionChanged);
-    if (AlarmService.instance.currentSession.value != null) {
-      _wasActive = true;
-    }
-  }
-
-  bool _wasActive = false;
-
-  void _onSessionChanged() {
-    final session = AlarmService.instance.currentSession.value;
-    if (session != null) {
-      _wasActive = true;
-    } else if (_wasActive && mounted) {
-      Navigator.of(context).pop();
-    }
+    // NOTE: No Navigator.pop() listener needed here.
+    // CallRemApp's ValueListenableBuilder reacts to currentSession becoming null
+    // and automatically replaces AlarmScreen with AppShell at the root level.
   }
 
   @override
   void dispose() {
-    AlarmService.instance.currentSession.removeListener(_onSessionChanged);
     _slideController.dispose();
     super.dispose();
   }

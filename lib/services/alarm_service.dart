@@ -54,17 +54,48 @@ class AlarmService {
 
   bool _isRinging = false;
   bool get isRinging => _isRinging;
+  String? _activeAlarmId;
+
+  /// Primes [currentSession] synchronously **before** [runApp] is called.
+  ///
+  /// This is the entry point used by [main] when [getInitialAlarmPayload]
+  /// returns a payload before the widget tree is built.  Setting the session
+  /// here guarantees that [CallRemApp]'s first [build] call sees a non-null
+  /// session and renders [AlarmScreen] immediately.
+  ///
+  /// Does NOT start the countdown timer or acquire WakeLock — those are handled
+  /// by [startAlarm] when the MethodChannel callback arrives (or are already
+  /// running via the native [AlarmForegroundService]).
+  void setSessionBeforeRunApp(ReminderData reminder) {
+    if (_isRinging && _activeAlarmId == reminder.id) {
+      debugPrint("AlarmService.setSessionBeforeRunApp: session already primed for ${reminder.id}");
+      return;
+    }
+    debugPrint("AlarmService.setSessionBeforeRunApp: priming session for '${reminder.title}'");
+    _activeAlarmId = reminder.id;
+    _isRinging = true;
+    currentSession.value = AlarmSession(
+      reminder: reminder,
+      secondsLeft: 30,
+    );
+  }
 
   /// Starts an incoming alarm ringing session for [reminder].
   ///
-  /// If an alarm is already ringing, it safely terminates the existing session
-  /// before initiating the new alarm session.
+  /// If [setSessionBeforeRunApp] already primed the session for the same reminder,
+  /// this method starts the countdown timer and acquires the wakelock without
+  /// rebuilding the widget tree.  If an alarm is already ringing for a DIFFERENT
+  /// reminder, the existing session is stopped first.
   Future<void> startAlarm(ReminderData reminder, {bool isLocked = false}) async {
     // Prevent duplicate triggers for same active reminder
-    if (_isRinging && currentSession.value?.reminder.id == reminder.id) {
-      debugPrint("AlarmService: Alarm for ${reminder.id} is already ringing.");
+    if (_isRinging && (_activeAlarmId == reminder.id || currentSession.value?.reminder.id == reminder.id)) {
+      debugPrint("AlarmService: Alarm for ${reminder.id} already active — starting timer/wakelock only.");
+      // Session already shown — just make sure timer is running.
+      if (_timer == null) _startCountdownTimer();
+      try { await WakelockPlus.enable(); } catch (_) {}
       return;
     }
+    _activeAlarmId = reminder.id;
 
     // Stop any ongoing alarm session clean first without dismissing Activity
     await stopAlarm(dismissActivity: false);
@@ -86,17 +117,18 @@ class AlarmService {
       debugPrint("AlarmService: Failed to acquire WakeLock: $e");
     }
 
-    // 2. Audio Playback & Vibration are managed natively by AlarmForegroundService to avoid overlapping ringtones.
+    // 2. Audio & Vibration managed natively by AlarmForegroundService.
     debugPrint("AlarmService: Audio & Vibration active via native AlarmForegroundService.");
 
-    // 4. Start 30-second Ringing Countdown Timer
+    // 3. Start 30-second Ringing Countdown Timer
     _startCountdownTimer();
 
-    // 5. Pop any modal dialogs so CallRemApp root switcher renders AlarmScreen cleanly
+    // 4. Pop any modal dialogs so CallRemApp root switcher renders AlarmScreen cleanly
     if (globalNavigatorKey.currentState != null && globalNavigatorKey.currentState!.canPop()) {
       globalNavigatorKey.currentState?.popUntil((route) => route.isFirst);
     }
   }
+
 
   /// Handles user answering the reminder.
   Future<void> answer() async {
@@ -189,6 +221,7 @@ class AlarmService {
     }
 
     _isRinging = false;
+    _activeAlarmId = null;
     currentSession.value = null;
 
     if (globalNavigatorKey.currentState != null && globalNavigatorKey.currentState!.canPop()) {

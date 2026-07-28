@@ -7,13 +7,8 @@ import 'package:timezone/data/latest_all.dart' as tz;
 import 'package:timezone/timezone.dart' as tz;
 
 import 'package:flutter/material.dart';
-import '../main.dart';
-import '../models/reminder_category.dart';
 import '../models/reminder_data.dart';
-import '../screens/alarm_screen.dart';
-import 'alarm_service.dart';
 import 'native_alarm_service.dart';
-import 'overlay_service.dart';
 import 'reminder_repository.dart';
 
 /// Top-level background notification response callback required by flutter_local_notifications.
@@ -70,20 +65,10 @@ class NotificationService {
     _initialised = true;
   }
 
-  /// Checks if the app was launched by tapping a notification or triggering a full-screen intent.
-  /// Should be called after the main navigator widget tree is mounted.
+  /// Checks if the app was launched by tapping a flutter_local_notification.
+  /// The native AlarmReceiver launch path is handled by processPendingAlarm() in AppShell.
   Future<void> checkLaunchNotification() async {
     if (!_initialised) return;
-
-    // First check if native Android AlarmReceiver directly launched the app
-    final nativePayload =
-        await NativeAlarmService.instance.getInitialAlarmPayload();
-    if (nativePayload != null && nativePayload.isNotEmpty) {
-      debugPrint(
-          "NotificationService: Processing native alarm direct launch payload: $nativePayload");
-      _handleNotificationPayload(nativePayload);
-      return;
-    }
 
     final launchDetails = await _plugin.getNotificationAppLaunchDetails();
     if (launchDetails != null && launchDetails.didNotificationLaunchApp) {
@@ -103,49 +88,13 @@ class NotificationService {
   }
 
   Future<void> _handleNotificationPayload(String payload) async {
-    // Wait for the navigator to be ready if it's a cold boot.
-    int retries = 0;
-    while (globalNavigatorKey.currentState == null && retries < 20) {
-      await Future.delayed(const Duration(milliseconds: 100));
-      retries++;
-    }
-
-    final state = globalNavigatorKey.currentState;
-    if (state == null) {
-      debugPrint("NotificationService: Navigator not ready, dropping tap for $payload");
-      return;
-    }
-
     try {
       final reminder = ReminderRepository.instance.reminders.value.firstWhere(
         (r) => r.id == payload,
       );
-
-      // Initiate central AlarmService session (ringtone, vibration, wakelock, timer)
-      AlarmService.instance.startAlarm(reminder);
-
-      // Check if SYSTEM_ALERT_WINDOW permission is granted for native overlay display
-      final hasOverlayPermission =
-          await OverlayService.instance.checkPermission();
-      bool overlayShown = false;
-
-      if (hasOverlayPermission) {
-        overlayShown = await OverlayService.instance.showOverlay(
-          title: reminder.title,
-          description: reminder.description,
-          category: reminder.category.label,
-        );
-      }
-
-      // If native overlay was not displayed, fall back to pushing AlarmScreen via Flutter Navigator
-      if (!overlayShown) {
-        state.push(
-          MaterialPageRoute(
-            builder: (_) => AlarmScreen(reminder: reminder),
-            fullscreenDialog: true,
-          ),
-        );
-      }
+      // Setting the AlarmService session is sufficient — the root
+      // ValueListenableBuilder in CallRemApp will switch to AlarmScreen.
+      NativeAlarmService.instance.processAlarmById(reminder.id);
     } catch (e) {
       debugPrint("NotificationService: Reminder $payload not found (maybe deleted).");
     }

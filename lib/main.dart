@@ -1,7 +1,17 @@
 /// Entry point for the CallRem application.
 ///
-/// Initialises Hive storage, registers type adapters, opens the reminder
-/// box via [ReminderRepository], then launches [CallRemApp].
+/// Startup strategy
+/// ─────────────────
+/// To guarantee AlarmScreen is the FIRST rendered widget during an alarm launch,
+/// [main] calls [getInitialAlarmPayload] BEFORE [runApp].  If a payload is
+/// returned (alarm launch), [AlarmService.currentSession] is set synchronously.
+/// When [runApp] fires, the [ValueListenableBuilder] in [CallRemApp] sees a
+/// non-null session and immediately renders [AlarmScreen] — AppShell / HomePage
+/// are never built.
+///
+/// For normal launches the payload returns null; [runApp] renders [AppShell].
+/// All expensive non-alarm initialisation (NotificationService, permissions) is
+/// deferred to a post-frame callback so it never blocks the first frame.
 library;
 
 import 'dart:ui';
@@ -9,6 +19,7 @@ import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 
 import 'models/hive_adapters.dart';
+import 'models/reminder_data.dart';
 import 'screens/alarm_screen.dart';
 import 'screens/app_shell.dart';
 import 'services/alarm_service.dart';
@@ -18,95 +29,114 @@ import 'services/overlay_service.dart';
 import 'services/reminder_repository.dart';
 import 'theme/app_design.dart';
 
-/// Global key to enable navigation from background callbacks without BuildContext.
+/// Global navigator key — enables navigation from non-widget contexts.
 final GlobalKey<NavigatorState> globalNavigatorKey = GlobalKey<NavigatorState>();
 
 /// Application bootstrap.
 Future<void> main() async {
-  debugPrint("====> [LOG:Dart] main() STARTED");
+  final sw = Stopwatch()..start();
+  debugPrint("====> [LOG:Dart] main() STARTED at ${DateTime.now()}");
 
-  // Catch uncaught Flutter framework errors
+  // ── Error handlers ───────────────────────────────────────────────────────
   FlutterError.onError = (FlutterErrorDetails details) {
-    debugPrint("====> [LOG:Dart:EXCEPTION] Uncaught FlutterError: ${details.exception}\nStack:\n${details.stack}");
+    debugPrint("====> [LOG:Dart:EXCEPTION] FlutterError: ${details.exception}\n${details.stack}");
   };
-
-  // Catch uncaught asynchronous errors
   PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
-    debugPrint("====> [LOG:Dart:EXCEPTION] Uncaught Async Error: $error\nStack:\n$stack");
+    debugPrint("====> [LOG:Dart:EXCEPTION] Async Error: $error\n$stack");
     return true;
   };
 
-  debugPrint("====> [LOG:Dart] Calling WidgetsFlutterBinding.ensureInitialized()");
+  debugPrint("====> [LOG:Dart] WidgetsFlutterBinding.ensureInitialized() [t=${sw.elapsedMilliseconds}ms]");
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Log first frame render
-  WidgetsBinding.instance.addPostFrameCallback((Duration timeStamp) {
-    debugPrint("====> [LOG:Dart] FIRST FLUTTER FRAME RENDERED! Timestamp: $timeStamp");
-  });
-
-  // ── Hive setup ──────────────────────────────────────────────────────────
-  debugPrint("====> [LOG:Dart] Initializing HiveFlutter...");
+  // ── Hive ─────────────────────────────────────────────────────────────────
+  debugPrint("====> [LOG:Dart] Hive.initFlutter() [t=${sw.elapsedMilliseconds}ms]");
   await Hive.initFlutter();
 
-  // Register adapters exactly once. Guard against hot-restart double-registration.
-  if (!Hive.isAdapterRegistered(0)) {
-    Hive.registerAdapter(ReminderDataAdapter());
-  }
-  if (!Hive.isAdapterRegistered(1)) {
-    Hive.registerAdapter(RepeatOptionAdapter());
-  }
-  if (!Hive.isAdapterRegistered(2)) {
-    Hive.registerAdapter(ReminderCategoryAdapter());
-  }
+  if (!Hive.isAdapterRegistered(0)) Hive.registerAdapter(ReminderDataAdapter());
+  if (!Hive.isAdapterRegistered(1)) Hive.registerAdapter(RepeatOptionAdapter());
+  if (!Hive.isAdapterRegistered(2)) Hive.registerAdapter(ReminderCategoryAdapter());
 
-  debugPrint("====> [LOG:Dart] Loading ReminderRepository...");
+  // ── Repository (needed to look up reminder by ID before runApp) ──────────
+  debugPrint("====> [LOG:Dart] ReminderRepository.init() [t=${sw.elapsedMilliseconds}ms]");
   await ReminderRepository.instance.init();
+  debugPrint("====> [LOG:Dart] ReminderRepository ready [t=${sw.elapsedMilliseconds}ms]");
 
-  debugPrint("====> [LOG:Dart] Initializing NotificationService...");
-  await NotificationService.instance.init();
-
-  debugPrint("====> [LOG:Dart] Initializing OverlayService...");
+  // ── OverlayService (sync) ─────────────────────────────────────────────────
   OverlayService.instance.init();
 
-  debugPrint("====> [LOG:Dart] Touching NativeAlarmService.instance...");
-  NativeAlarmService.instance;
+  // ── PRE-runApp alarm check ────────────────────────────────────────────────
+  //
+  // This is the critical step: by calling getInitialAlarmPayload() here — before
+  // runApp() — we can set AlarmService.currentSession synchronously.  The
+  // ValueListenableBuilder in CallRemApp will therefore see a non-null session
+  // on its FIRST build and render AlarmScreen directly.
+  //
+  // How it works:
+  //   • For a FRESH engine (first cold start): AlarmActivity.configureFlutterEngine()
+  //     ran before main() started. The MethodChannel handler is registered and holds
+  //     the reminderId. The await below resolves immediately.
+  //
+  //   • For a WARM engine (cached from MainApplication): main() ran during warm-up
+  //     with no alarm context. This call returns null. Instead, AlarmActivity pushed
+  //     "onAlarmTriggered" in configureFlutterEngine(), which NativeAlarmService
+  //     handles. Since MethodChannel messages are processed before the next vsync,
+  //     currentSession is set before the first frame renders.
+  //
+  //   • Normal app launch (no alarm): returns null, no session set → AppShell.
+  debugPrint("====> [LOG:Dart] Initializing NativeAlarmService + checking alarm payload [t=${sw.elapsedMilliseconds}ms]");
+  NativeAlarmService.instance; // registers MethodChannel handler
 
-  debugPrint("====> [LOG:Dart] Requesting notification permissions...");
-  await NotificationService.instance.requestPermissions();
+  try {
+    final payload = await NativeAlarmService.instance.getInitialAlarmPayload();
+    debugPrint("====> [LOG:Dart] getInitialAlarmPayload returned: $payload [t=${sw.elapsedMilliseconds}ms]");
 
-  debugPrint("====> [LOG:Dart] Requesting initial alarm payload from NativeAlarmService...");
-  final launchPayload = await NativeAlarmService.instance.getInitialAlarmPayload();
-  debugPrint("====> [LOG:Dart] Received initial alarm payload: $launchPayload");
-  if (launchPayload != null) {
-    String? reminderId;
-    bool isLocked = false;
-    if (launchPayload is Map) {
-      reminderId = launchPayload['reminderId'] as String?;
-      isLocked = (launchPayload['isLocked'] as bool?) ?? false;
-    } else if (launchPayload is String) {
-      reminderId = launchPayload;
-    }
-    if (reminderId != null && reminderId.isNotEmpty) {
-      final initialReminder = ReminderRepository.instance.getReminder(reminderId);
-      if (initialReminder != null) {
-        debugPrint("====> [LOG:Dart] App launched directly by alarm. Starting alarm for '${initialReminder.title}' (isLocked: $isLocked)");
-        AlarmService.instance.startAlarm(initialReminder, isLocked: isLocked);
+    if (payload is Map) {
+      final String? reminderId = payload['reminderId'] as String?;
+      if (reminderId != null && reminderId.isNotEmpty) {
+        final ReminderData? reminder = ReminderRepository.instance.getReminder(reminderId);
+        if (reminder != null) {
+          debugPrint("====> [LOG:Dart] Alarm launch detected for '${reminder.title}' — setting session BEFORE runApp()");
+          // Set the session synchronously. runApp() → first build → AlarmScreen.
+          AlarmService.instance.setSessionBeforeRunApp(reminder);
+        } else {
+          debugPrint("====> [LOG:Dart] WARNING: Reminder '$reminderId' not found in repository");
+        }
       }
     }
+  } catch (e) {
+    debugPrint("====> [LOG:Dart] getInitialAlarmPayload error (non-alarm launch): $e");
   }
 
-  debugPrint("====> [LOG:Dart] Executing runApp(const CallRemApp())...");
+  debugPrint("====> [LOG:Dart] runApp() [t=${sw.elapsedMilliseconds}ms]");
   runApp(const CallRemApp());
+
+  // ── Deferred init (post-frame, does NOT block first frame) ───────────────
+  WidgetsBinding.instance.addPostFrameCallback((_) async {
+    final postSw = Stopwatch()..start();
+    debugPrint("====> [LOG:Dart] POST-FRAME init starting");
+
+    try {
+      await NotificationService.instance.init();
+      debugPrint("====> [LOG:Dart] NotificationService ready [t=${postSw.elapsedMilliseconds}ms]");
+    } catch (e) {
+      debugPrint("====> [LOG:Dart] NotificationService.init() error: $e");
+    }
+  });
 }
 
-/// Root widget that configures theming and dynamically switches between
-/// [AlarmScreen] and [AppShell] based on [AlarmService.currentSession].
+/// Root widget. Configures theming and switches between [AlarmScreen] and
+/// [AppShell] based on [AlarmService.currentSession].
+///
+/// Because [main] sets [AlarmService.currentSession] before [runApp], the
+/// first [build] call already knows whether to show [AlarmScreen] or [AppShell].
+/// No routing, no navigation, no flicker.
 class CallRemApp extends StatelessWidget {
-  /// Creates a [CallRemApp].
   const CallRemApp({super.key});
 
   @override
   Widget build(BuildContext context) {
+    debugPrint("====> [LOG:Dart] CallRemApp.build() — session=${AlarmService.instance.currentSession.value?.reminder.id}");
     return MaterialApp(
       navigatorKey: globalNavigatorKey,
       debugShowCheckedModeBanner: false,
@@ -141,8 +171,10 @@ class CallRemApp extends StatelessWidget {
         valueListenable: AlarmService.instance.currentSession,
         builder: (context, session, child) {
           if (session != null) {
+            debugPrint("====> [LOG:Dart] ValueListenableBuilder → AlarmScreen for '${session.reminder.title}'");
             return AlarmScreen(reminder: session.reminder);
           }
+          debugPrint("====> [LOG:Dart] ValueListenableBuilder → AppShell");
           return const AppShell();
         },
       ),

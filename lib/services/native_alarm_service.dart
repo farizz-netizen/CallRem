@@ -4,12 +4,38 @@ import '../models/reminder_data.dart';
 import 'alarm_service.dart';
 import 'reminder_repository.dart';
 
-/// Service managing MethodChannel interface (`com.example.callrem/alarm_scheduler`)
-/// for native Android AlarmManager exact scheduling and direct activity launches.
+/// Manages the MethodChannel interface to native Android.
+///
+/// Channel name: `com.example.callrem/alarm_scheduler`
+///
+/// Startup flow summary
+/// ─────────────────────
+/// FRESH ENGINE (first cold alarm trigger):
+///   1. [AlarmActivity.configureFlutterEngine] registers the channel handler
+///      with the reminderId stored natively.
+///   2. [main] calls [getInitialAlarmPayload] BEFORE runApp() — returns the
+///      reminderId synchronously via the already-registered handler.
+///   3. [AlarmService.setSessionBeforeRunApp] primes the session.
+///   4. runApp() → CallRemApp → first build → AlarmScreen.
+///   5. This singleton's constructor fires (triggered by `NativeAlarmService.instance`
+///      in main()) — sends flutterReady for completeness.
+///
+/// WARM ENGINE (engine cached from MainApplication):
+///   1. Engine is already running; main() ran during warm-up with no alarm context.
+///   2. [getInitialAlarmPayload] returns null (no alarm at warm-up time).
+///   3. runApp() → AppShell builds (no alarm yet).
+///   4. [AlarmActivity.configureFlutterEngine] runs → immediately invokes
+///      "onAlarmTriggered" via the channel.
+///   5. [_handleMethodCall] fires → [_processAlarm] → [AlarmService.startAlarm].
+///   6. [ValueListenableBuilder] rebuilds → AlarmScreen.
+///      (This happens before the first vsync on the new surface, so no AppShell
+///      frame is visible.)
 class NativeAlarmService {
   NativeAlarmService._() {
     _channel.setMethodCallHandler(_handleMethodCall);
-    _sendFlutterReadyHandshake();
+    // Send flutterReady once — AlarmActivity uses it as a signal to deliver the
+    // payload on the fresh-engine path when getInitialAlarmPayload is not used.
+    _sendFlutterReadyOnce();
   }
 
   static final NativeAlarmService instance = NativeAlarmService._();
@@ -19,25 +45,21 @@ class NativeAlarmService {
 
   String? _pendingReminderId;
 
-  Future<void> _sendFlutterReadyHandshake() async {
-    bool success = false;
-    int attempts = 0;
-    while (!success && attempts < 3) {
-      attempts++;
-      try {
-        debugPrint("====> NativeAlarmService: Sending 'flutterReady' to native (Attempt $attempts)...");
-        await _channel.invokeMethod('flutterReady');
-        debugPrint("====> NativeAlarmService: Successfully sent 'flutterReady' to native Android layer.");
-        success = true;
-      } catch (e) {
-        debugPrint("====> NativeAlarmService: 'flutterReady' handshake error: $e. Retrying in 500ms...");
-        await Future.delayed(const Duration(milliseconds: 500));
-      }
+  /// Sends "flutterReady" exactly once, with no retry loop.
+  /// Failure here is non-fatal — the main() pre-runApp check is the primary path.
+  Future<void> _sendFlutterReadyOnce() async {
+    try {
+      debugPrint("NativeAlarmService: sending 'flutterReady'");
+      await _channel.invokeMethod('flutterReady');
+      debugPrint("NativeAlarmService: 'flutterReady' acknowledged");
+    } catch (e) {
+      // Normal on normal app launches (no AlarmActivity to respond).
+      debugPrint("NativeAlarmService: 'flutterReady' not acknowledged (normal launch): $e");
     }
   }
 
   Future<dynamic> _handleMethodCall(MethodCall call) async {
-    debugPrint("====> NativeAlarmService: Received MethodCall from native: '${call.method}' with args: ${call.arguments}");
+    debugPrint("NativeAlarmService: ← '${call.method}' args=${call.arguments}");
     if (call.method == "onAlarmTriggered") {
       if (call.arguments is Map) {
         final map = call.arguments as Map;
@@ -47,64 +69,58 @@ class NativeAlarmService {
           _processAlarm(reminderId, isLocked: isLocked);
         }
       } else if (call.arguments is String) {
-        final String reminderId = call.arguments as String;
-        _processAlarm(reminderId, isLocked: false);
+        _processAlarm(call.arguments as String, isLocked: false);
       }
     }
   }
 
-  /// Processes an alarm trigger payload immediately by updating AlarmService session state.
+  /// Public entry point for notification-tap based alarm triggers.
+  void processAlarmById(String reminderId, {bool isLocked = false}) {
+    _processAlarm(reminderId, isLocked: isLocked);
+  }
+
+  /// Resolves the reminder from the repository and starts the alarm session.
   void _processAlarm(String reminderId, {bool isLocked = false}) {
-    debugPrint("NativeAlarmService: Dispatching alarm for ID: $reminderId (isLocked: $isLocked) to AlarmService...");
+    debugPrint("NativeAlarmService: _processAlarm($reminderId, locked=$isLocked)");
     final reminder = ReminderRepository.instance.getReminder(reminderId);
     if (reminder != null) {
       AlarmService.instance.startAlarm(reminder, isLocked: isLocked);
       _pendingReminderId = null;
     } else {
-      debugPrint("NativeAlarmService WARNING: Reminder $reminderId not found in repository. Storing in pending queue...");
+      debugPrint("NativeAlarmService: WARNING — reminder '$reminderId' not found, storing pending");
       _pendingReminderId = reminderId;
     }
   }
 
-  /// Processes any queued alarm event that arrived before the repository was loaded.
+  /// Called by [AppShell] once mounted, as a safety net for the warm-engine case
+  /// where the MethodChannel "onAlarmTriggered" arrived after AppShell built.
+  /// Resolves any pending alarm that arrived before the repository was ready.
   Future<void> processPendingAlarm() async {
-    debugPrint("====> NativeAlarmService: processPendingAlarm() CALLED by Dart layer");
+    debugPrint("NativeAlarmService: processPendingAlarm()");
     if (_pendingReminderId != null) {
       final id = _pendingReminderId!;
       _pendingReminderId = null;
-      debugPrint("====> NativeAlarmService: Delivering in-memory queued alarm payload: $id");
-      _processAlarm(id, isLocked: false);
-      return;
-    }
-    try {
-      debugPrint("====> NativeAlarmService: Calling 'getInitialAlarmPayload' on native channel...");
-      final nativePayload = await getInitialAlarmPayload();
-      debugPrint("====> NativeAlarmService: Native responded to 'getInitialAlarmPayload' with: $nativePayload");
-      if (nativePayload != null) {
-        String? reminderId;
-        bool isLocked = false;
-        if (nativePayload is Map) {
-          reminderId = nativePayload['reminderId'] as String?;
-          isLocked = (nativePayload['isLocked'] as bool?) ?? false;
-        } else if (nativePayload is String) {
-          reminderId = nativePayload;
-        }
-        if (reminderId != null && reminderId.isNotEmpty) {
-          debugPrint("====> NativeAlarmService: Found pending alarm for reminderId: $reminderId (locked: $isLocked). Calling startAlarm...");
-          final reminder = ReminderRepository.instance.getReminder(reminderId);
-          if (reminder != null) {
-            AlarmService.instance.startAlarm(reminder, isLocked: isLocked);
-          } else {
-            debugPrint("====> NativeAlarmService: WARNING: Reminder data not found for id: $reminderId");
-          }
-        }
-      }
-    } catch (e) {
-      debugPrint("====> NativeAlarmService: Error fetching initial alarm payload from native layer: $e");
+      debugPrint("NativeAlarmService: delivering pending alarm $id");
+      _processAlarm(id);
     }
   }
 
-  /// Schedules an exact alarm using native Android `AlarmManager.setAlarmClock`.
+  // ── Native channel calls (called by Flutter to talk to Android) ──────────
+
+  /// Called by [main] BEFORE runApp() to synchronously prime [AlarmSession].
+  /// Returns the alarm payload if this is an alarm launch, null otherwise.
+  Future<dynamic> getInitialAlarmPayload() async {
+    try {
+      final dynamic payload = await _channel.invokeMethod('getInitialAlarmPayload');
+      debugPrint("NativeAlarmService: getInitialAlarmPayload → $payload");
+      return payload;
+    } catch (e) {
+      debugPrint("NativeAlarmService: getInitialAlarmPayload error: $e");
+      return null;
+    }
+  }
+
+  /// Schedules an exact alarm via native Android AlarmManager.setAlarmClock.
   Future<bool> scheduleAlarm(ReminderData reminder) async {
     final scheduledDate = DateTime(
       reminder.date.year,
@@ -113,19 +129,15 @@ class NativeAlarmService {
       reminder.time.hour,
       reminder.time.minute,
     );
-
-    final triggerTimeMillis = scheduledDate.millisecondsSinceEpoch;
-
     try {
       final bool success = await _channel.invokeMethod('scheduleAlarm', {
         'reminderId': reminder.id,
         'title': reminder.title,
         'description': reminder.description,
-        'triggerTimeMillis': triggerTimeMillis,
+        'triggerTimeMillis': scheduledDate.millisecondsSinceEpoch,
         'ringtone': reminder.ringtone,
       });
-      debugPrint(
-          "NativeAlarmService: Scheduled exact setAlarmClock for '${reminder.title}' at $scheduledDate");
+      debugPrint("NativeAlarmService: scheduled '${reminder.title}' at $scheduledDate");
       return success;
     } catch (e) {
       debugPrint("NativeAlarmService ERROR: scheduleAlarm failed: $e");
@@ -133,45 +145,30 @@ class NativeAlarmService {
     }
   }
 
-  /// Cancels an exact alarm scheduled in native Android `AlarmManager`.
+  /// Cancels a scheduled alarm in native AlarmManager.
   Future<void> cancelAlarm(String reminderId) async {
     try {
-      await _channel.invokeMethod('cancelAlarm', {
-        'reminderId': reminderId,
-      });
-      debugPrint("NativeAlarmService: Cancelled alarm for ID: $reminderId");
+      await _channel.invokeMethod('cancelAlarm', {'reminderId': reminderId});
     } catch (e) {
       debugPrint("NativeAlarmService ERROR: cancelAlarm failed: $e");
     }
   }
 
-  /// Stops native foreground service notification.
+  /// Stops the native AlarmForegroundService.
   Future<void> stopNativeService() async {
     try {
       await _channel.invokeMethod('stopNativeService');
     } catch (e) {
-      debugPrint("NativeAlarmService ERROR: stopNativeService failed: $e");
+      debugPrint("NativeAlarmService ERROR: stopNativeService: $e");
     }
   }
 
-  /// Signals native Android layer to stop alarm foreground service and dismiss AlarmActivity.
+  /// Signals native Android to stop AlarmForegroundService and dismiss AlarmActivity.
   Future<void> dismissAlarmActivity() async {
     try {
       await _channel.invokeMethod('dismissAlarmActivity');
     } catch (e) {
-      debugPrint("NativeAlarmService ERROR: dismissAlarmActivity failed: $e");
-    }
-  }
-
-  /// Retrieves initial alarm payload if app was launched directly by native AlarmReceiver.
-  Future<dynamic> getInitialAlarmPayload() async {
-    try {
-      final dynamic payload =
-          await _channel.invokeMethod('getInitialAlarmPayload');
-      return payload;
-    } catch (e) {
-      debugPrint("NativeAlarmService ERROR: getInitialAlarmPayload failed: $e");
-      return null;
+      debugPrint("NativeAlarmService ERROR: dismissAlarmActivity: $e");
     }
   }
 }
