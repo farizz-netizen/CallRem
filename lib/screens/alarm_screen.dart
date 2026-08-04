@@ -1,6 +1,7 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
 
+import '../main.dart' show mainSw;
 import '../models/reminder_data.dart';
 import '../services/alarm_service.dart';
 import '../theme/app_design.dart';
@@ -27,7 +28,7 @@ class _AlarmScreenState extends State<AlarmScreen>
   @override
   void initState() {
     super.initState();
-    debugPrint("====> AlarmScreen: initState() CALLED");
+    debugPrint("====> [TIMING] AlarmScreen.initState() [t=${mainSw.elapsedMilliseconds}ms]");
 
     _slideController = AnimationController(
       vsync: this,
@@ -52,6 +53,7 @@ class _AlarmScreenState extends State<AlarmScreen>
 
   @override
   Widget build(BuildContext context) {
+    debugPrint("====> [TIMING] AlarmScreen.build() [t=${mainSw.elapsedMilliseconds}ms]");
     return ValueListenableBuilder<AlarmSession?>(
       valueListenable: AlarmService.instance.currentSession,
       builder: (context, session, _) {

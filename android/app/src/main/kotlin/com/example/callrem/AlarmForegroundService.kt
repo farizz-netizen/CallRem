@@ -38,7 +38,7 @@ class AlarmForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        Log.i("CallRem_ForegroundService", "===> AlarmForegroundService.onCreate() called")
+        Log.i("CallRem_TIMING", "AlarmForegroundService.onCreate() START")
         createNotificationChannel()
 
         vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -54,13 +54,15 @@ class AlarmForegroundService : Service() {
         } else {
             Log.i("CallRem_ForegroundService", "<-- Hardware Vibrator initialized successfully.")
         }
+        Log.i("CallRem_TIMING", "AlarmForegroundService.onCreate() DONE")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val tSvc = System.currentTimeMillis()
         val action = intent?.action
-        Log.i("CallRem_ForegroundService", "===> AlarmForegroundService.onStartCommand() action=$action, startId=$startId")
+        Log.i("CallRem_TIMING", "AlarmForegroundService.onStartCommand() action=$action")
         if (action == ACTION_STOP) {
-            Log.i("CallRem_ForegroundService", "<=== Action STOP received, stopping foreground service & canceling all audio/vibration/wakelock")
+            Log.i("CallRem_ForegroundService", "<== Action STOP received, stopping foreground service & canceling all audio/vibration/wakelock")
             stopRingingAndSelf()
             return START_NOT_STICKY
         }
@@ -72,9 +74,13 @@ class AlarmForegroundService : Service() {
 
         Log.i("CallRem_ForegroundService", "--> Service processing alarm: reminderId=$reminderId, title='$title', ringtone='$ringtone'")
         acquireWakeLock()
+        Log.i("CallRem_TIMING", "[t+${System.currentTimeMillis()-tSvc}ms] FgSvc: acquireWakeLock done")
         startNativeVibration()
+        Log.i("CallRem_TIMING", "[t+${System.currentTimeMillis()-tSvc}ms] FgSvc: startNativeVibration done")
         startNativeRingtone(ringtone)
+        Log.i("CallRem_TIMING", "[t+${System.currentTimeMillis()-tSvc}ms] FgSvc: startNativeRingtone done")
         startForegroundServiceNotification(reminderId, title, description)
+        Log.i("CallRem_TIMING", "[t+${System.currentTimeMillis()-tSvc}ms] FgSvc: startForeground done")
 
         return START_STICKY
     }
@@ -221,7 +227,9 @@ class AlarmForegroundService : Service() {
                     Log.i("CallRem_ForegroundService", "<-- Actual URI passed to MediaPlayer: $defaultUri")
                 }
 
+                val tPrepare = System.currentTimeMillis()
                 mediaPlayer?.prepare()
+                Log.i("CallRem_TIMING", "MediaPlayer.prepare() took ${System.currentTimeMillis()-tPrepare}ms")
                 mediaPlayer?.start()
                 Log.i("CallRem_ForegroundService", "<-- Ringtone audio started playing successfully!")
             }

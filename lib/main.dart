@@ -3,14 +3,18 @@
 /// Startup strategy
 /// ─────────────────
 /// To guarantee AlarmScreen is the FIRST rendered widget during an alarm launch,
-/// [main] calls [getInitialAlarmPayload] BEFORE [runApp].  If a payload is
-/// returned (alarm launch), [AlarmService.currentSession] is set synchronously.
-/// When [runApp] fires, the [ValueListenableBuilder] in [CallRemApp] sees a
-/// non-null session and immediately renders [AlarmScreen] — AppShell / HomePage
-/// are never built.
+/// [main] calls [getInitialAlarmPayload] BEFORE [runApp].  This is always the
+/// FRESH engine path: [AlarmActivity.configureFlutterEngine] registers the
+/// MethodChannel handler with the alarm payload before Dart starts, so the await
+/// below resolves immediately with the reminderId.
 ///
-/// For normal launches the payload returns null; [runApp] renders [AppShell].
-/// All expensive non-alarm initialisation (NotificationService, permissions) is
+/// If a payload is returned, [AlarmService.setSessionBeforeRunApp] sets
+/// [currentSession] synchronously.  When [runApp] fires, the
+/// [ValueListenableBuilder] in [CallRemApp] sees a non-null session and
+/// immediately renders [AlarmScreen] — AppShell / HomePage are never built.
+///
+/// For normal launches (no alarm) the payload returns null; [runApp] renders
+/// [AppShell].  All expensive non-alarm initialisation (NotificationService) is
 /// deferred to a post-frame callback so it never blocks the first frame.
 library;
 
@@ -33,10 +37,13 @@ import 'theme/app_design.dart';
 /// Global navigator key — enables navigation from non-widget contexts.
 final GlobalKey<NavigatorState> globalNavigatorKey = GlobalKey<NavigatorState>();
 
+/// Global stopwatch started at main() entry — used for timing across the startup.
+final Stopwatch mainSw = Stopwatch();
+
 /// Application bootstrap.
 Future<void> main() async {
-  final sw = Stopwatch()..start();
-  debugPrint("====> [LOG:Dart] main() STARTED at ${DateTime.now()}");
+  mainSw.start();
+  debugPrint("====> [TIMING] main() STARTED at ${DateTime.now()} epoch=${DateTime.now().millisecondsSinceEpoch}");
 
   // ── Error handlers ───────────────────────────────────────────────────────
   FlutterError.onError = (FlutterErrorDetails details) {
@@ -47,81 +54,85 @@ Future<void> main() async {
     return true;
   };
 
-  debugPrint("====> [LOG:Dart] WidgetsFlutterBinding.ensureInitialized() [t=${sw.elapsedMilliseconds}ms]");
+  debugPrint("====> [TIMING] WidgetsFlutterBinding.ensureInitialized() START [t=${mainSw.elapsedMilliseconds}ms]");
   WidgetsFlutterBinding.ensureInitialized();
+  debugPrint("====> [TIMING] WidgetsFlutterBinding.ensureInitialized() DONE [t=${mainSw.elapsedMilliseconds}ms]");
 
   // ── Hive ─────────────────────────────────────────────────────────────────
-  debugPrint("====> [LOG:Dart] Hive.initFlutter() [t=${sw.elapsedMilliseconds}ms]");
+  debugPrint("====> [TIMING] Hive.initFlutter() START [t=${mainSw.elapsedMilliseconds}ms]");
   await Hive.initFlutter();
+  debugPrint("====> [TIMING] Hive.initFlutter() DONE [t=${mainSw.elapsedMilliseconds}ms]");
 
   if (!Hive.isAdapterRegistered(0)) Hive.registerAdapter(ReminderDataAdapter());
   if (!Hive.isAdapterRegistered(1)) Hive.registerAdapter(RepeatOptionAdapter());
   if (!Hive.isAdapterRegistered(2)) Hive.registerAdapter(ReminderCategoryAdapter());
 
   // ── Repository (needed to look up reminder by ID before runApp) ──────────
-  debugPrint("====> [LOG:Dart] ReminderRepository.init() [t=${sw.elapsedMilliseconds}ms]");
+  debugPrint("====> [TIMING] ReminderRepository.init() START [t=${mainSw.elapsedMilliseconds}ms]");
   await ReminderRepository.instance.init();
-  debugPrint("====> [LOG:Dart] ReminderRepository ready [t=${sw.elapsedMilliseconds}ms]");
+  debugPrint("====> [TIMING] ReminderRepository.init() DONE [t=${mainSw.elapsedMilliseconds}ms]");
 
   // ── OverlayService (sync) ─────────────────────────────────────────────────
   OverlayService.instance.init();
 
-  // ── PRE-runApp alarm check ────────────────────────────────────────────────
+  // ── PRE-runApp alarm check ──────────────────────────────────────────────
   //
-  // This is the critical step: by calling getInitialAlarmPayload() here — before
-  // runApp() — we can set AlarmService.currentSession synchronously.  The
-  // ValueListenableBuilder in CallRemApp will therefore see a non-null session
-  // on its FIRST build and render AlarmScreen directly.
+  // Critical: by calling getInitialAlarmPayload() here — before runApp() — we
+  // set AlarmService.currentSession synchronously.  CallRemApp's first build
+  // sees a non-null session and renders AlarmScreen directly.
   //
-  // How it works:
-  //   • For a FRESH engine (first cold start): AlarmActivity.configureFlutterEngine()
-  //     ran before main() started. The MethodChannel handler is registered and holds
-  //     the reminderId. The await below resolves immediately.
-  //
-  //   • For a WARM engine (cached from MainApplication): main() ran during warm-up
-  //     with no alarm context. This call returns null. Instead, AlarmActivity pushed
-  //     "onAlarmTriggered" in configureFlutterEngine(), which NativeAlarmService
-  //     handles. Since MethodChannel messages are processed before the next vsync,
-  //     currentSession is set before the first frame renders.
-  //
-  //   • Normal app launch (no alarm): returns null, no session set → AppShell.
-  debugPrint("====> [LOG:Dart] Initializing NativeAlarmService + checking alarm payload [t=${sw.elapsedMilliseconds}ms]");
+  // This always uses the FRESH engine path:
+  //   AlarmActivity.configureFlutterEngine() registers the MethodChannel handler
+  //   with the alarm reminderId before Dart's main() starts.  The await below
+  //   resolves immediately (the handler is already set).  For normal launches
+  //   (or alarm launches where the reminderId was not set) it returns null.
+  debugPrint("====> [TIMING] NativeAlarmService init + getInitialAlarmPayload START [t=${mainSw.elapsedMilliseconds}ms]");
   NativeAlarmService.instance; // registers MethodChannel handler
 
   try {
     final payload = await NativeAlarmService.instance.getInitialAlarmPayload();
-    debugPrint("====> [LOG:Dart] getInitialAlarmPayload returned: $payload [t=${sw.elapsedMilliseconds}ms]");
+    debugPrint("====> [TIMING] getInitialAlarmPayload returned: $payload [t=${mainSw.elapsedMilliseconds}ms]");
 
     if (payload is Map) {
       final String? reminderId = payload['reminderId'] as String?;
       if (reminderId != null && reminderId.isNotEmpty) {
         final ReminderData? reminder = ReminderRepository.instance.getReminder(reminderId);
         if (reminder != null) {
-          debugPrint("====> [LOG:Dart] Alarm launch detected for '${reminder.title}' — setting session BEFORE runApp()");
-          // Set the session synchronously. runApp() → first build → AlarmScreen.
+          debugPrint("====> [TIMING] Alarm launch detected '${reminder.title}' — setSessionBeforeRunApp() [t=${mainSw.elapsedMilliseconds}ms]");
           AlarmService.instance.setSessionBeforeRunApp(reminder);
         } else {
-          debugPrint("====> [LOG:Dart] WARNING: Reminder '$reminderId' not found in repository");
+          debugPrint("====> [TIMING] WARNING: Reminder '$reminderId' not found in repository");
         }
       }
     }
   } catch (e) {
-    debugPrint("====> [LOG:Dart] getInitialAlarmPayload error (non-alarm launch): $e");
+    debugPrint("====> [TIMING] getInitialAlarmPayload error: $e");
   }
 
-  debugPrint("====> [LOG:Dart] runApp() [t=${sw.elapsedMilliseconds}ms]");
+  debugPrint("====> [TIMING] runApp() CALLED [t=${mainSw.elapsedMilliseconds}ms]");
   runApp(const CallRemApp());
+
+  // ── First frame timing ────────────────────────────────────────────────────
+  bool _firstFrameLogged = false;
+  WidgetsBinding.instance.addTimingsCallback((timings) {
+    if (!_firstFrameLogged && timings.isNotEmpty) {
+      _firstFrameLogged = true;
+      final t = timings.first;
+      debugPrint("====> [TIMING] FIRST FRAME rendered: "
+          "build=${t.buildDuration.inMilliseconds}ms "
+          "raster=${t.rasterDuration.inMilliseconds}ms "
+          "total since main()=${mainSw.elapsedMilliseconds}ms");
+    }
+  });
 
   // ── Deferred init (post-frame, does NOT block first frame) ───────────────
   WidgetsBinding.instance.addPostFrameCallback((_) async {
-    final postSw = Stopwatch()..start();
-    debugPrint("====> [LOG:Dart] POST-FRAME init starting");
-
+    debugPrint("====> [TIMING] POST-FRAME callback [t=${mainSw.elapsedMilliseconds}ms]");
     try {
       await NotificationService.instance.init();
-      debugPrint("====> [LOG:Dart] NotificationService ready [t=${postSw.elapsedMilliseconds}ms]");
+      debugPrint("====> [TIMING] NotificationService.init() DONE [t=${mainSw.elapsedMilliseconds}ms]");
     } catch (e) {
-      debugPrint("====> [LOG:Dart] NotificationService.init() error: $e");
+      debugPrint("====> [TIMING] NotificationService.init() error: $e");
     }
   });
 }
@@ -137,7 +148,7 @@ class CallRemApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    debugPrint("====> [LOG:Dart] CallRemApp.build() — session=${AlarmService.instance.currentSession.value?.reminder.id}");
+    debugPrint("====> [TIMING] CallRemApp.build() [t=${mainSw.elapsedMilliseconds}ms] session=${AlarmService.instance.currentSession.value?.reminder.id}");
     return MaterialApp(
       navigatorKey: globalNavigatorKey,
       debugShowCheckedModeBanner: false,

@@ -17,25 +17,23 @@ import io.flutter.plugin.common.MethodChannel
  *
  * Engine strategy
  * ───────────────
- * Uses the engine pre-warmed by [MainApplication].  If the cache is empty
- * (first-ever cold start before warm-up completes) [getCachedEngineId] returns
- * null and FlutterActivity falls back to creating a fresh engine — the Dart
- * `main()` will then run [getInitialAlarmPayload] before `runApp()` to set the
- * session before the first frame.
+ * Always uses a FRESH FlutterEngine (getCachedEngineId returns null).
  *
- * Payload delivery — TWO paths, ONE guard
- * ──────────────────────────────────────
- * Path A (warm engine): [configureFlutterEngine] is called on an already-running
- * Dart isolate.  The channel is registered and [onAlarmTriggered] is invoked
- * immediately.  [NativeAlarmService]'s handler is already set up; it processes
- * the message before the next vsync, so the first rendered frame is AlarmScreen.
+ * MainApplication no longer pre-warms an engine with Dart running because
+ * doing so caused a fatal race: main() ran with no alarm context, AppShell
+ * built, then "onAlarmTriggered" arrived ~1s later → HomePage flash.
  *
- * Path B (fresh engine): [configureFlutterEngine] runs BEFORE Dart's `main()`
- * starts.  The channel is registered with the payload cached natively.  When
- * Dart calls [getInitialAlarmPayload] (before `runApp()`), the payload is
- * returned and [AlarmService.currentSession] is set — first frame = AlarmScreen.
+ * Single startup path (FRESH engine only)
+ * ────────────────────────────────────────
+ * 1. [configureFlutterEngine] registers the MethodChannel with the reminderId
+ *    stored natively in [alarmReminderId].
+ * 2. Dart's main() starts, calls [getInitialAlarmPayload] BEFORE runApp().
+ * 3. The channel handler returns the reminderId synchronously.
+ * 4. [AlarmService.setSessionBeforeRunApp] primes the session.
+ * 5. runApp() → CallRemApp first build → AlarmScreen.
+ *    HomePage is never built.
  *
- * The [payloadDelivered] guard ensures only ONE delivery occurs regardless of path.
+ * The [payloadDelivered] guard is kept to protect [onNewIntent] re-delivery.
  */
 class AlarmActivity : FlutterActivity() {
 
@@ -52,20 +50,16 @@ class AlarmActivity : FlutterActivity() {
     // ── Engine selection ──────────────────────────────────────────────────
 
     /**
-     * Prefer the pre-warmed engine from [MainApplication].
-     * Returning null causes FlutterActivity to create a fresh engine.
+     * Always returns null → FlutterActivity creates a fresh engine.
+     *
+     * A cached (pre-warmed) engine would have already run main() without alarm
+     * context, causing AppShell/HomePage to render before the alarm payload
+     * arrives. The fresh engine guarantees main() runs in alarm context so
+     * getInitialAlarmPayload() primes AlarmScreen before the first frame.
      */
     override fun getCachedEngineId(): String? {
-        val cached = io.flutter.embedding.engine.FlutterEngineCache
-            .getInstance()
-            .contains(MainApplication.ALARM_ENGINE_ID)
-        return if (cached) {
-            Log.i(TAG, "getCachedEngineId() — using warm engine '${MainApplication.ALARM_ENGINE_ID}'")
-            MainApplication.ALARM_ENGINE_ID
-        } else {
-            Log.w(TAG, "getCachedEngineId() — warm engine not ready, using fresh engine")
-            null
-        }
+        Log.i(TAG, "getCachedEngineId() — returning null (always fresh engine)")
+        return null
     }
 
     override fun getBackgroundMode(): FlutterActivityLaunchConfigs.BackgroundMode =
@@ -74,10 +68,11 @@ class AlarmActivity : FlutterActivity() {
     // ── Lifecycle ─────────────────────────────────────────────────────────
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        Log.i(TAG, "onCreate() extras=${intent?.extras}")
+        Log.i("CallRem_TIMING", "AlarmActivity.onCreate() START extras=${intent?.extras}")
         applyWindowFlags()
         extractPayload(intent)
         super.onCreate(savedInstanceState)
+        Log.i("CallRem_TIMING", "AlarmActivity.onCreate() DONE (super returned)")
     }
 
     override fun onStart()  { Log.i(TAG, "onStart()");  super.onStart() }
@@ -97,11 +92,21 @@ class AlarmActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         applyWindowFlags()
-        // A new alarm arrived — reset guard so new payload can be delivered.
+        // A new alarm arrived while AlarmActivity was already showing.
+        // Reset guard and re-extract payload, then push it to the running Dart isolate.
         payloadDelivered = false
         alarmReminderId = null
         extractPayload(intent)
-        deliverPayloadNow()
+        // Push to Dart (the isolate is already running in this onNewIntent path).
+        val id = alarmReminderId ?: return
+        if (!payloadDelivered) {
+            payloadDelivered = true
+            alarmReminderId = null
+            val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+            val map = mapOf("reminderId" to id, "isLocked" to km.isKeyguardLocked)
+            Log.i(TAG, "onNewIntent → pushing onAlarmTriggered $map")
+            channel?.invokeMethod("onAlarmTriggered", map)
+        }
     }
 
     override fun finish() {
@@ -117,31 +122,31 @@ class AlarmActivity : FlutterActivity() {
     // ── Flutter engine setup ──────────────────────────────────────────────
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
-        Log.i(TAG, "configureFlutterEngine() — registering MethodChannel")
+        Log.i("CallRem_TIMING", "AlarmActivity.configureFlutterEngine() START (fresh engine path) reminderId=$alarmReminderId")
         super.configureFlutterEngine(flutterEngine)
+        Log.i("CallRem_TIMING", "AlarmActivity.configureFlutterEngine() super() returned — registering channel")
 
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_NAME)
         channel?.setMethodCallHandler { call, result ->
             Log.i(TAG, "← Dart call: '${call.method}' args=${call.arguments}")
             when (call.method) {
 
-                // Dart is ready (fresh-engine path only).  Deliver payload now.
-                "flutterReady" -> {
-                    Log.i(TAG, "flutterReady — delivering payload if not already done")
-                    result.success(true)
-                    deliverPayloadNow()
-                }
-
-                // Dart calls this before runApp() to synchronously prime AlarmSession.
-                // Used by the FRESH engine path in main().
+                // Dart calls this BEFORE runApp() to synchronously prime AlarmSession.
+                // This is the PRIMARY payload delivery path for the fresh engine.
                 "getInitialAlarmPayload" -> {
                     val id = alarmReminderId
                     alarmReminderId = null   // consume — further calls return null
                     payloadDelivered = true
                     val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
                     val map = mapOf("reminderId" to id, "isLocked" to km.isKeyguardLocked)
-                    Log.i(TAG, "getInitialAlarmPayload → $map")
+                    Log.i("CallRem_TIMING", "AlarmActivity → getInitialAlarmPayload responded: $map")
                     result.success(map)
+                }
+
+                // Legacy signal — kept for compatibility but not the primary path.
+                "flutterReady" -> {
+                    Log.i(TAG, "flutterReady received (payload already delivered via getInitialAlarmPayload)")
+                    result.success(true)
                 }
 
                 "dismissAlarmActivity" -> {
@@ -161,33 +166,16 @@ class AlarmActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
-
-        // Path A (warm engine): Dart is already running — push payload immediately.
-        // Path B (fresh engine): Dart hasn't started yet — Dart will pull via
-        //                        getInitialAlarmPayload() before runApp().
-        deliverPayloadNow()
+        Log.i("CallRem_TIMING", "AlarmActivity.configureFlutterEngine() DONE")
+        // No deliverPayloadNow() call here — Dart pulls via getInitialAlarmPayload()
+        // before runApp(). This is the only path now that warm-engine is disabled.
     }
 
     // ── Payload delivery ──────────────────────────────────────────────────
 
-    /**
-     * Pushes "onAlarmTriggered" to Dart exactly once.
-     *
-     * For a warm engine this fires from [configureFlutterEngine].  The Dart
-     * event loop processes the MethodChannel message before the first vsync on
-     * the new surface, so [AlarmService.currentSession] is set before any frame
-     * is rendered — guaranteeing AlarmScreen is the first widget painted.
-     */
-    private fun deliverPayloadNow() {
-        val id = alarmReminderId
-        Log.i(TAG, "deliverPayloadNow() id=$id ch=${channel != null} delivered=$payloadDelivered")
-        if (payloadDelivered || id == null || channel == null) return
-        payloadDelivered = true
-        val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-        val map = mapOf("reminderId" to id, "isLocked" to km.isKeyguardLocked)
-        Log.i(TAG, "→ invoking onAlarmTriggered $map")
-        channel?.invokeMethod("onAlarmTriggered", map)
-    }
+    // deliverPayloadNow() removed — the warm-engine push path is gone.
+    // Dart now pulls the payload synchronously via getInitialAlarmPayload()
+    // in main() before runApp(). This is safer and avoids the HomePage flash.
 
     // ── Window / payload helpers ──────────────────────────────────────────
 

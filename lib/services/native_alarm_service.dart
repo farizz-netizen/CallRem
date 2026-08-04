@@ -8,34 +8,25 @@ import 'reminder_repository.dart';
 ///
 /// Channel name: `com.example.callrem/alarm_scheduler`
 ///
-/// Startup flow summary
-/// ─────────────────────
-/// FRESH ENGINE (first cold alarm trigger):
-///   1. [AlarmActivity.configureFlutterEngine] registers the channel handler
-///      with the reminderId stored natively.
-///   2. [main] calls [getInitialAlarmPayload] BEFORE runApp() — returns the
-///      reminderId synchronously via the already-registered handler.
-///   3. [AlarmService.setSessionBeforeRunApp] primes the session.
-///   4. runApp() → CallRemApp → first build → AlarmScreen.
-///   5. This singleton's constructor fires (triggered by `NativeAlarmService.instance`
-///      in main()) — sends flutterReady for completeness.
+/// Startup flow (FRESH engine — the only path)
+/// ──────────────────────────────────────────────
+/// 1. AlarmActivity.configureFlutterEngine() registers the MethodChannel handler
+///    with the reminderId stored natively.
+/// 2. [main] calls [getInitialAlarmPayload] BEFORE runApp() — the handler
+///    returns the reminderId synchronously.
+/// 3. [AlarmService.setSessionBeforeRunApp] primes the session.
+/// 4. runApp() → CallRemApp → first build → AlarmScreen.
+///    AppShell / HomePage are NEVER built during an alarm launch.
 ///
-/// WARM ENGINE (engine cached from MainApplication):
-///   1. Engine is already running; main() ran during warm-up with no alarm context.
-///   2. [getInitialAlarmPayload] returns null (no alarm at warm-up time).
-///   3. runApp() → AppShell builds (no alarm yet).
-///   4. [AlarmActivity.configureFlutterEngine] runs → immediately invokes
-///      "onAlarmTriggered" via the channel.
-///   5. [_handleMethodCall] fires → [_processAlarm] → [AlarmService.startAlarm].
-///   6. [ValueListenableBuilder] rebuilds → AlarmScreen.
-///      (This happens before the first vsync on the new surface, so no AppShell
-///      frame is visible.)
+/// Note: The pre-warm engine path (where main() ran without alarm context and
+/// AppShell built first) has been removed. MainApplication.warmFlutterEngine()
+/// no longer exists. This eliminates the 1-second HomePage flash.
 class NativeAlarmService {
   NativeAlarmService._() {
     _channel.setMethodCallHandler(_handleMethodCall);
-    // Send flutterReady once — AlarmActivity uses it as a signal to deliver the
-    // payload on the fresh-engine path when getInitialAlarmPayload is not used.
-    _sendFlutterReadyOnce();
+    // No flutterReady send needed — the warm-engine push path is gone.
+    // Dart pulls the alarm payload synchronously via getInitialAlarmPayload()
+    // before runApp(), so AlarmScreen is always the first rendered frame.
   }
 
   static final NativeAlarmService instance = NativeAlarmService._();
@@ -44,19 +35,6 @@ class NativeAlarmService {
       MethodChannel('com.example.callrem/alarm_scheduler');
 
   String? _pendingReminderId;
-
-  /// Sends "flutterReady" exactly once, with no retry loop.
-  /// Failure here is non-fatal — the main() pre-runApp check is the primary path.
-  Future<void> _sendFlutterReadyOnce() async {
-    try {
-      debugPrint("NativeAlarmService: sending 'flutterReady'");
-      await _channel.invokeMethod('flutterReady');
-      debugPrint("NativeAlarmService: 'flutterReady' acknowledged");
-    } catch (e) {
-      // Normal on normal app launches (no AlarmActivity to respond).
-      debugPrint("NativeAlarmService: 'flutterReady' not acknowledged (normal launch): $e");
-    }
-  }
 
   Future<dynamic> _handleMethodCall(MethodCall call) async {
     debugPrint("NativeAlarmService: ← '${call.method}' args=${call.arguments}");
